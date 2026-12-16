@@ -118,16 +118,23 @@ def import_records(
     records: List[Dict[str, str]],
     journal_root: str | Path,
     active: bool = False,
+    dedupe: bool = False,
+    threshold: float = 0.85,
 ) -> List[Dict[str, Any]]:
     """Add parsed records to an agent-reliability ErrorJournal as proposed candidates.
 
     Records are always imported as proposed/archived; promotion to active requires
-    an explicit ``journal confirm --confirm`` after human review.
+    an explicit ``journal confirm --confirm`` after human review. With dedupe=True
+    exact and near-duplicate records are collapsed before import.
     """
     if active:
         raise PipelineError(
             "imports are proposed candidates; confirm them after review via journal confirm --confirm"
         )
+    if dedupe:
+        from .duplicates import dedupe_records
+
+        records, _dropped = dedupe_records(records, threshold=threshold)
     try:
         from agent_reliability import ErrorJournal  # type: ignore
     except Exception as e:
@@ -140,16 +147,21 @@ def import_records(
         return "|".join(str(r.get(k, "")) for k in ("where", "symptom", "cause", "rule", "quote"))
 
     existing = {_key(x) for x in jr.load(all=True)}
-    added: List[Dict[str, Any]] = []
+    to_add: List[Dict[str, str]] = []
     for r in records:
         key = _key(r)
         if key in existing:
             continue
+        to_add.append(r)
+        existing.add(key)
+    if hasattr(jr, "add_many"):
+        return jr.add_many(to_add, active=False, status="proposed")
+    added: List[Dict[str, Any]] = []
+    for r in to_add:
         rec = jr.add(
             r["category"], r["symptom"], r["cause"], r["rule"], r.get("where", ""),
             active=False, quote=r.get("quote", ""), source=r.get("source", ""),
             status="proposed",
         )
         added.append(rec)
-        existing.add(key)
     return added

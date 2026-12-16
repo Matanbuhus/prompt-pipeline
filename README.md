@@ -79,11 +79,20 @@ python -m prompt_pipeline import-kv --records runs/kv/records.json --root .
 По умолчанию `kv` работает в режиме **карантина**: записи с недоказанной цитатой
 попадают в `quarantine.json` (`quote_verified: false`), а не роняют весь чат.
 Флаг `--strict` возвращает старое поведение (падение при любой плохой цитате).
-Отчёт по дублям:
+Отчёт по дублям, качеству, дедуп и батч:
 
 ```bash
 python -m prompt_pipeline duplicates --dir runs --threshold 0.85
+python -m prompt_pipeline quality --dir runs --out quality.json
+python -m prompt_pipeline dedupe --dir runs --out deduped.json --threshold 0.8
+python -m prompt_pipeline batch --inputs-dir texts --out batch --llm-cmd "your-llm" \
+  --chunk-chars 100000 --workers 6 --resume --price-in-per-1m 0.27 --price-out-per-1m 1.10
 ```
+
+`quality` — детерминированная проверка опоры на цитату и полезности; `external_verified`
+всегда false. `--resume` переиспользует готовые этапы/чанки. `usage` считает токены
+(из маркера провайдера `@@USAGE` или оценкой) и стоимость при заданных ценах.
+Для `run` доступны `--strict`, `--chunk-chars`, `--resume`, `--dedupe`.
 Дубликаты по `where + symptom + cause + rule + quote` пропускаются.
 
 ## Python API

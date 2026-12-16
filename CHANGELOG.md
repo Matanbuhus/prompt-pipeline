@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 — 2026-12-17
+
+- Truth-support/usefulness triage (`assess_record(s)`, `quality.json`, `quality` CLI);
+  explicitly never claims external verification.
+- Built-in chunking for kv (`split_text_chunks`, `run_chunked`, `--chunk-chars`).
+- Resume (`--resume`) with prompt/input hashes; usage/cost accounting per stage and
+  run (`--price-in-per-1m`, `--price-out-per-1m`; provider `@@USAGE` marker or estimate).
+- Batch CLI (`batch`) with workers, resume, chunking, cost summary.
+- Semantic dedupe (`dedupe_records`, `dedupe` CLI, `import-kv --dedupe`); bulk import via
+  core `add_many`.
+- 13 tests.
+
 ## 0.2.1 — 2026-12-17
 
 - KV runs default to **quarantine** mode: records with ungrounded quotes go to

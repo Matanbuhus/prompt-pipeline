@@ -13,11 +13,15 @@ if CORE_SRC.exists():
 
 from prompt_pipeline import (
     PipelineError,
+    assess_record,
+    dedupe_records,
     duplicate_report,
     import_records,
     parse_records,
     prepare_run,
+    run_chunked,
     run_pipeline,
+    split_text_chunks,
     status,
 )
 
@@ -136,6 +140,54 @@ class PipelineTests(unittest.TestCase):
     def test_unknown_preset(self):
         with self.assertRaises(PipelineError):
             prepare_run("x", self.root / "bad", preset="nope")
+
+    def test_quality_assessment(self):
+        good = {
+            "category": "code", "symptom": "Pine error color", "cause": "wrong parameter name",
+            "rule": "use text_color and bgcolor in table.cell", "quote": "use text_color and bgcolor",
+            "quote_verified": "true",
+        }
+        q = assess_record(good)
+        self.assertTrue(q["truth"]["external_verified"] is False)
+        self.assertIn(q["truth"]["status"], ("source_supported", "needs_review"))
+        self.assertIn(q["usefulness"]["level"], ("high", "medium", "low"))
+        bad = {"category": "process", "symptom": "x", "cause": "не указана", "rule": "проверять",
+               "quote": "", "quote_verified": "false"}
+        b = assess_record(bad)
+        self.assertIn("missing_cause", b["flags"])
+        self.assertEqual(b["truth"]["status"], "weak")
+
+    def test_split_and_chunked_run(self):
+        text = "AttributeError in parser\n" * 100
+        parts = split_text_chunks(text, 700)
+        self.assertTrue(len(parts) > 1)
+        self.assertEqual("".join(parts), text)
+        meta = run_chunked(text, self.root / "chunked", self._cmd(), preset="kv", chunk_chars=700)
+        self.assertTrue(meta.get("chunked"))
+        self.assertEqual(meta["records"], len(meta["chunks"]))
+        recs = json.loads((self.root / "chunked" / "records.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(recs), meta["records"])
+        self.assertTrue((self.root / "chunked" / "quality.json").exists())
+
+    def test_resume_reuses_stages_and_usage_cost(self):
+        meta = run_pipeline("баг: AttributeError", self.root / "res", self._cmd(), preset="kv",
+                            price_in_per_1m=1.0, price_out_per_1m=2.0)
+        self.assertEqual(meta["records"], 1)
+        self.assertGreater(meta["usage"]["total_tokens"], 0)
+        self.assertGreater(meta["usage"]["cost_usd"], 0)
+        meta2 = run_pipeline("баг: AttributeError", self.root / "res", self._cmd(), preset="kv", resume=True)
+        self.assertEqual(meta2["usage"]["calls"], 0)
+        self.assertEqual(meta2["usage"]["resumed"], 4)
+        self.assertTrue(all(s["cached"] for s in meta2["stages"]))
+
+    def test_dedupe_records(self):
+        recs = [{"symptom": "s", "cause": "c", "rule": "use foo and bar", "quote": "q", "where": "a"},
+                {"symptom": "s", "cause": "c", "rule": "use foo and bar", "quote": "q", "where": "a"},
+                {"symptom": "other", "cause": "x", "rule": "different thing", "quote": "q2", "where": "b"}]
+        kept, dropped = dedupe_records(recs, threshold=0.8)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(len(dropped), 1)
+        self.assertEqual(dropped[0]["reason"], "exact")
 
 
 if __name__ == "__main__":

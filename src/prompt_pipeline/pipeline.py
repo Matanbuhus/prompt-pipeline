@@ -7,16 +7,45 @@ that reads a prompt from stdin and prints the answer to stdout.
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
 import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class PipelineError(RuntimeError):
     pass
+
+
+USAGE_PREFIX = "@@USAGE "
+
+
+def split_text_chunks(text: str, limit: int) -> List[str]:
+    """Split text into chunks <= limit chars, preferring newline/space boundaries.
+
+    The concatenation of the returned chunks equals the input text exactly.
+    """
+    if limit <= 0 or len(text) <= limit:
+        return [text]
+    chunks: List[str] = []
+    start = 0
+    n = len(text)
+    while start < n:
+        end = min(start + limit, n)
+        if end < n:
+            cut = text.rfind("\n", start, end)
+            if cut > start + limit // 2:
+                end = cut + 1
+            else:
+                cut = text.rfind(" ", start, end)
+                if cut > start + limit // 2:
+                    end = cut + 1
+        chunks.append(text[start:end])
+        start = end
+    return chunks
 
 
 @dataclass(frozen=True)
@@ -261,7 +290,7 @@ def prepare_run(input_text: str, run_dir: str | Path, preset: str = "generic") -
     return meta
 
 
-def _call_llm(command: str, prompt: str, timeout: int = 300, cwd: Optional[str] = None) -> str:
+def _call_llm(command: str, prompt: str, timeout: int = 300, cwd: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
     env = os.environ.copy()
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("PYTHONUTF8", "1")
@@ -285,7 +314,27 @@ def _call_llm(command: str, prompt: str, timeout: int = 300, cwd: Optional[str] 
     out = (r.stdout or "").strip()
     if not out:
         raise PipelineError("LLM command returned empty output")
-    return out
+    usage: Optional[Dict[str, Any]] = None
+    for line in (r.stderr or "").splitlines():
+        if line.startswith(USAGE_PREFIX):
+            try:
+                raw = json.loads(line[len(USAGE_PREFIX):].strip())
+                if isinstance(raw, dict):
+                    usage = {
+                        "prompt_tokens": int(raw.get("prompt_tokens") or 0),
+                        "completion_tokens": int(raw.get("completion_tokens") or 0),
+                        "total_tokens": int(raw.get("total_tokens") or 0),
+                        "source": "provider",
+                    }
+            except Exception:
+                usage = None
+    if usage is None:
+        pt = max(1, (len(prompt) + 3) // 4)
+        ct = max(1, (len(out) + 3) // 4)
+        usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct, "source": "estimated"}
+    elif not usage.get("total_tokens"):
+        usage["total_tokens"] = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+    return out, usage
 
 
 def run_pipeline(
@@ -297,6 +346,10 @@ def run_pipeline(
     cwd: Optional[str] = None,
     source: str = "",
     quarantine: bool = True,
+    resume: bool = False,
+    price_in_per_1m: float = 0.0,
+    price_out_per_1m: float = 0.0,
+    source_text: Optional[str] = None,
 ) -> Dict[str, Any]:
     stages = get_stages(preset)
     if not llm_cmd:
@@ -304,42 +357,178 @@ def run_pipeline(
     d = Path(run_dir)
     (d / "prompts").mkdir(parents=True, exist_ok=True)
     (d / "input.md").write_text(input_text, encoding="utf-8")
+    ground_text = input_text if source_text is None else source_text
+    input_hash = hashlib.sha256((input_text + "\0" + (source_text or "")).encode("utf-8")).hexdigest()
     previous = ""
+    prev_by_key: Dict[str, Any] = {}
+    if resume and (d / "run.json").exists():
+        try:
+            old = json.loads((d / "run.json").read_text(encoding="utf-8"))
+            if old.get("input_sha256") == input_hash:
+                prev_by_key = {str(x.get("key")): x for x in old.get("stages", []) if isinstance(x, dict)}
+        except Exception:
+            prev_by_key = {}
     meta: Dict[str, Any] = {
         "preset": preset,
         "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
         "input_chars": len(input_text),
+        "input_sha256": input_hash,
+        "resume": bool(resume),
         "stages": [],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cost_usd": None, "calls": 0, "resumed": 0, "estimated": False},
     }
     for i, st in enumerate(stages, 1):
         stage_input = _stage_input(preset, st, input_text, previous)
         prompt = render_prompt(st, stage_input)
         prompt_file = d / "prompts" / f"{i:02d}_{st.key}.prompt.md"
         prompt_file.write_text(prompt, encoding="utf-8")
-        output = _call_llm(llm_cmd, prompt, timeout=timeout, cwd=cwd)
+        prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
         out_file = d / f"{i:02d}_{st.key}.md"
-        out_file.write_text(output + "\n", encoding="utf-8")
+        cache = prev_by_key.get(st.key)
+        cached = False
+        if resume and cache and cache.get("prompt_sha256") == prompt_hash and out_file.exists():
+            raw = out_file.read_text(encoding="utf-8")
+            output = raw[:-1] if raw.endswith("\n") else raw
+            usage = cache.get("usage") or {
+                "prompt_tokens": max(1, (len(prompt) + 3) // 4),
+                "completion_tokens": max(1, (len(output) + 3) // 4),
+                "total_tokens": 0,
+                "source": "estimated",
+            }
+            if not usage.get("total_tokens"):
+                usage["total_tokens"] = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+            cached = True
+            meta["usage"]["resumed"] += 1
+        else:
+            output, usage = _call_llm(llm_cmd, prompt, timeout=timeout, cwd=cwd)
+            out_file.write_text(output + "\n", encoding="utf-8")
+        cost = (usage.get("prompt_tokens", 0) / 1_000_000.0) * price_in_per_1m + (
+            usage.get("completion_tokens", 0) / 1_000_000.0
+        ) * price_out_per_1m
+        usage2 = dict(usage)
+        usage2["cost_usd"] = round(cost, 8)
+        u = meta["usage"]
+        u["prompt_tokens"] += int(usage2.get("prompt_tokens", 0))
+        u["completion_tokens"] += int(usage2.get("completion_tokens", 0))
+        u["total_tokens"] += int(usage2.get("total_tokens", 0))
+        if not cached:
+            u["calls"] += 1
+        if usage2.get("source") != "provider":
+            u["estimated"] = True
         meta["stages"].append(
             {"index": i, "key": st.key, "title": st.title, "prompt": str(prompt_file.relative_to(d)),
-             "output": out_file.name, "output_chars": len(output)}
+             "prompt_sha256": prompt_hash, "output": out_file.name, "output_chars": len(output),
+             "cached": cached, "usage": usage2}
         )
         previous = output
+    total_cost = 0.0
+    for s in meta["stages"]:
+        total_cost += float((s.get("usage") or {}).get("cost_usd") or 0.0)
+    meta["usage"]["cost_usd"] = round(total_cost, 8)
     if preset == "kv":
         from .kv import ground_records, ground_records_partial, parse_records
+        from .quality import assess_records
 
         records = parse_records(previous)
         if quarantine:
-            valid, invalid = ground_records_partial(records, input_text, source_name=source)
+            valid, invalid = ground_records_partial(records, ground_text, source_name=source)
             (d / "records.json").write_text(json.dumps(valid, ensure_ascii=False, indent=1), encoding="utf-8")
             (d / "quarantine.json").write_text(json.dumps(invalid, ensure_ascii=False, indent=1), encoding="utf-8")
             meta["records"] = len(valid)
             meta["quarantined"] = len(invalid)
         else:
-            records = ground_records(records, input_text, source_name=source)
-            (d / "records.json").write_text(json.dumps(records, ensure_ascii=False, indent=1), encoding="utf-8")
+            valid = ground_records(records, ground_text, source_name=source)
+            (d / "records.json").write_text(json.dumps(valid, ensure_ascii=False, indent=1), encoding="utf-8")
             (d / "quarantine.json").write_text("[]", encoding="utf-8")
-            meta["records"] = len(records)
+            meta["records"] = len(valid)
             meta["quarantined"] = 0
+        quality = assess_records(valid)
+        (d / "quality.json").write_text(json.dumps(quality, ensure_ascii=False, indent=1), encoding="utf-8")
+        meta["quality"] = quality["summary"]
+    (d / "run.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    return meta
+
+
+def run_chunked(
+    input_text: str,
+    out_dir: str | Path,
+    llm_cmd: str,
+    preset: str = "kv",
+    chunk_chars: int = 100000,
+    timeout: int = 300,
+    cwd: Optional[str] = None,
+    source: str = "",
+    quarantine: bool = True,
+    resume: bool = False,
+    price_in_per_1m: float = 0.0,
+    price_out_per_1m: float = 0.0,
+) -> Dict[str, Any]:
+    """Run a text through the pipeline, splitting long inputs into chunks for kv."""
+    chunks = split_text_chunks(input_text, chunk_chars) if chunk_chars > 0 else [input_text]
+    if len(chunks) == 1:
+        return run_pipeline(
+            input_text, out_dir, llm_cmd, preset=preset, timeout=timeout, cwd=cwd,
+            source=source, quarantine=quarantine, resume=resume,
+            price_in_per_1m=price_in_per_1m, price_out_per_1m=price_out_per_1m,
+        )
+    if preset != "kv":
+        raise PipelineError("chunking is currently supported only for preset kv")
+    from .quality import assess_records
+
+    d = Path(out_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "input.md").write_text(input_text, encoding="utf-8")
+    all_records: List[Dict[str, Any]] = []
+    all_quar: List[Dict[str, Any]] = []
+    chunks_meta = []
+    usage_tot = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0, "resumed": 0, "estimated": False}
+    for i, chunk in enumerate(chunks, 1):
+        cdir = d / "chunks" / f"chunk_{i:03d}"
+        m = run_pipeline(
+            chunk, cdir, llm_cmd, preset=preset, timeout=timeout, cwd=cwd,
+            source=source, quarantine=quarantine, resume=resume,
+            price_in_per_1m=price_in_per_1m, price_out_per_1m=price_out_per_1m,
+            source_text=input_text,
+        )
+        try:
+            all_records += json.loads((cdir / "records.json").read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        try:
+            all_quar += json.loads((cdir / "quarantine.json").read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        u = m.get("usage") or {}
+        usage_tot["prompt_tokens"] += int(u.get("prompt_tokens", 0))
+        usage_tot["completion_tokens"] += int(u.get("completion_tokens", 0))
+        usage_tot["total_tokens"] += int(u.get("total_tokens", 0))
+        usage_tot["calls"] += int(u.get("calls", 0))
+        usage_tot["resumed"] += int(u.get("resumed", 0))
+        if u.get("estimated"):
+            usage_tot["estimated"] = True
+        chunks_meta.append({
+            "index": i, "chars": len(chunk), "dir": str(cdir),
+            "records": m.get("records"), "quarantined": m.get("quarantined"),
+        })
+    total_cost = 0.0
+    # sum costs from chunk run.json files (already computed with prices)
+    for cm in chunks_meta:
+        try:
+            rm = json.loads((Path(cm["dir"]) / "run.json").read_text(encoding="utf-8"))
+            total_cost += float((rm.get("usage") or {}).get("cost_usd") or 0.0)
+        except Exception:
+            pass
+    usage_tot["cost_usd"] = round(total_cost, 8)
+    quality = assess_records(all_records)
+    (d / "records.json").write_text(json.dumps(all_records, ensure_ascii=False, indent=1), encoding="utf-8")
+    (d / "quarantine.json").write_text(json.dumps(all_quar, ensure_ascii=False, indent=1), encoding="utf-8")
+    (d / "quality.json").write_text(json.dumps(quality, ensure_ascii=False, indent=1), encoding="utf-8")
+    meta = {
+        "preset": preset, "chunked": True, "chunk_chars": chunk_chars, "chunks": chunks_meta,
+        "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "input_chars": len(input_text), "records": len(all_records), "quarantined": len(all_quar),
+        "quality": quality["summary"], "usage": usage_tot, "resume": bool(resume),
+    }
     (d / "run.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     return meta
 

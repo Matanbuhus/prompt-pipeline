@@ -32,11 +32,17 @@ def _text(r: Dict[str, Any]) -> str:
     return " ".join(str(r.get(k, "") or "") for k in ("symptom", "cause", "rule"))
 
 
-def similarity(a: Dict[str, Any], b: Dict[str, Any]) -> float:
-    ta, tb = _tokens(_text(a)), _tokens(_text(b))
+def _jaccard(ta: Set[str], tb: Set[str]) -> float:
     if not ta or not tb:
         return 0.0
-    return len(ta & tb) / len(ta | tb)
+    inter = len(ta & tb)
+    if inter == 0:
+        return 0.0
+    return inter / (len(ta) + len(tb) - inter)
+
+
+def similarity(a: Dict[str, Any], b: Dict[str, Any]) -> float:
+    return _jaccard(_tokens(_text(a)), _tokens(_text(b)))
 
 
 class _UF:
@@ -62,8 +68,11 @@ def duplicate_report(
 ) -> Dict[str, Any]:
     n = len(records)
     exact: Dict[str, List[int]] = {}
+    keys: List[str] = []
     for i, r in enumerate(records):
-        exact.setdefault(_key(r), []).append(i)
+        k = _key(r)
+        keys.append(k)
+        exact.setdefault(k, []).append(i)
     exact_groups = [g for g in exact.values() if len(g) > 1]
 
     toks = [_tokens(_text(r)) for r in records]
@@ -89,7 +98,12 @@ def duplicate_report(
                 if (a, b) in seen:
                     continue
                 seen.add((a, b))
-                s = similarity(records[a], records[b])
+                if keys[a] == keys[b]:
+                    uf.union(a, b)
+                    continue
+                if not (toks[a] & toks[b]):
+                    continue
+                s = _jaccard(toks[a], toks[b])
                 if s >= threshold:
                     pair_sim[(a, b)] = s
                     uf.union(a, b)
@@ -108,7 +122,7 @@ def duplicate_report(
         mx = 0.0
         for x in range(min(len(g), 6)):
             for y in range(x + 1, min(len(g), 6)):
-                mx = max(mx, similarity(records[g[x]], records[g[y]]))
+                mx = max(mx, _jaccard(toks[g[x]], toks[g[y]]))
         return round(mx, 3)
 
     groups = []
@@ -135,3 +149,33 @@ def duplicate_report(
         "duplicate_records": len(dup_indices),
         "groups": groups,
     }
+
+
+def dedupe_records(
+    records: List[Dict[str, Any]],
+    threshold: float = 0.85,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Keep the first representative of each exact/near cluster.
+
+    Returns (kept_records, dropped) where each dropped item is
+    ``{'record': <dropped>, 'duplicate_of': <kept index>, 'reason': 'exact|near'}``.
+    """
+    if not records:
+        return [], []
+    rep = duplicate_report(records, threshold=threshold, max_groups=max(1, len(records)))
+    groups = rep.get("groups", [])
+    # groups from duplicate_report include exact duplicates via union-find
+    keep: Set[int] = set(range(len(records)))
+    dropped: List[Dict[str, Any]] = []
+    for g in groups:
+        idxs = g.get("indices", [])
+        if len(idxs) < 2:
+            continue
+        first = idxs[0]
+        for x in idxs[1:]:
+            if x in keep:
+                keep.discard(x)
+                reason = "exact" if _key(records[first]) == _key(records[x]) else "near"
+                dropped.append({"record": records[x], "duplicate_of": first, "reason": reason})
+    kept = [records[i] for i in sorted(keep)]
+    return kept, dropped

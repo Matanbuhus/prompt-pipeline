@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import sys
 from pathlib import Path
 
-from .duplicates import duplicate_report
+from .duplicates import dedupe_records, duplicate_report
 from .kv import import_records, parse_records
-from .pipeline import PipelineError, prepare_run, run_pipeline, status
+from .pipeline import PipelineError, prepare_run, run_chunked, run_pipeline, status
+from .quality import assess_records
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -40,6 +42,11 @@ def main(argv=None) -> int:
     r.add_argument("--journal-root", default="", help="for --preset kv: import records into this agent-reliability journal root")
     r.add_argument("--active", action="store_true", help="imported KV records become active (default: archived candidates)")
     r.add_argument("--strict", action="store_true", help="fail the whole run if any quote is not grounded (default: quarantine bad records)")
+    r.add_argument("--chunk-chars", type=int, default=0, help="for kv: split long input into chunks of this size")
+    r.add_argument("--resume", action="store_true", help="reuse completed stages/chunks from an earlier run")
+    r.add_argument("--price-in-per-1m", type=float, default=0.0, help="USD per 1M prompt tokens")
+    r.add_argument("--price-out-per-1m", type=float, default=0.0, help="USD per 1M completion tokens")
+    r.add_argument("--dedupe", action="store_true", help="collapse exact/near duplicates before journal import")
 
     s = sub.add_parser("status", help="show stage files in a run directory")
     s.add_argument("--out", required=True)
@@ -48,12 +55,44 @@ def main(argv=None) -> int:
     i.add_argument("--records", required=True)
     i.add_argument("--root", required=True, help="project root containing .agent_reliability")
     i.add_argument("--active", action="store_true")
+    i.add_argument("--dedupe", action="store_true", help="collapse exact/near duplicates before import")
+    i.add_argument("--threshold", type=float, default=0.85)
 
     dup = sub.add_parser("duplicates", help="exact/near duplicate report over records.json files")
     dup.add_argument("--dir", default="", help="recursively scan this directory for records.json")
     dup.add_argument("--records", action="append", default=[], help="records.json file (repeatable)")
     dup.add_argument("--threshold", type=float, default=0.85)
     dup.add_argument("--out", default="", help="optional JSON report path")
+
+    q = sub.add_parser("quality", help="deterministic truth-support/usefulness triage over records.json")
+    q.add_argument("--dir", default="")
+    q.add_argument("--records", action="append", default=[])
+    q.add_argument("--out", default="")
+    q.add_argument("--details", action="store_true", help="include per-record assessments")
+
+    dd = sub.add_parser("dedupe", help="collapse exact/near duplicates into a kept records.json")
+    dd.add_argument("--dir", default="")
+    dd.add_argument("--records", action="append", default=[])
+    dd.add_argument("--threshold", type=float, default=0.85)
+    dd.add_argument("--out", required=True, help="write kept records JSON here")
+    dd.add_argument("--report", default="", help="optional dedupe report JSON path")
+
+    b = sub.add_parser("batch", help="run multiple text files with resume and usage/cost summary")
+    b.add_argument("--inputs-dir", default="")
+    b.add_argument("--inputs", action="append", default=[])
+    b.add_argument("--out", required=True)
+    b.add_argument("--llm-cmd", required=True)
+    b.add_argument("--preset", default="kv", choices=["generic", "kv"])
+    b.add_argument("--chunk-chars", type=int, default=0)
+    b.add_argument("--workers", type=int, default=1)
+    b.add_argument("--resume", action="store_true")
+    b.add_argument("--strict", action="store_true")
+    b.add_argument("--timeout", type=int, default=300)
+    b.add_argument("--cwd", default="")
+    b.add_argument("--journal-root", default="")
+    b.add_argument("--dedupe", action="store_true")
+    b.add_argument("--price-in-per-1m", type=float, default=0.0)
+    b.add_argument("--price-out-per-1m", type=float, default=0.0)
 
     a = ap.parse_args(argv)
     try:
@@ -62,24 +101,32 @@ def main(argv=None) -> int:
             _out(prepare_run(text, a.out, a.preset))
         elif a.cmd == "run":
             text = Path(a.input).read_text(encoding="utf-8")
-            meta = run_pipeline(
-                text, a.out, a.llm_cmd, preset=a.preset, timeout=a.timeout,
-                cwd=a.cwd or None, source=str(Path(a.input).resolve()),
-                quarantine=not a.strict,
+            kwargs = dict(
+                preset=a.preset, timeout=a.timeout, cwd=a.cwd or None,
+                source=str(Path(a.input).resolve()), quarantine=not a.strict,
+                resume=a.resume, price_in_per_1m=a.price_in_per_1m,
+                price_out_per_1m=a.price_out_per_1m,
             )
+            if a.preset == "kv" and a.chunk_chars > 0:
+                meta = run_chunked(text, a.out, a.llm_cmd, chunk_chars=a.chunk_chars, **kwargs)
+            else:
+                meta = run_pipeline(text, a.out, a.llm_cmd, **kwargs)
             if a.preset == "kv":
                 records = json.loads(Path(a.out, "records.json").read_text(encoding="utf-8"))
                 meta["records"] = len(records)
                 if a.journal_root:
-                    added = import_records(records, a.journal_root, active=a.active)
+                    added = import_records(records, a.journal_root, active=a.active,
+                                           dedupe=a.dedupe, threshold=0.85)
                     meta["imported"] = len(added)
             _out(meta)
         elif a.cmd == "status":
             _out(status(a.out))
         elif a.cmd == "import-kv":
             records = parse_records(Path(a.records).read_text(encoding="utf-8"))
-            added = import_records(records, a.root, active=a.active)
-            _out({"records": len(records), "imported": len(added), "entries": added})
+            before = len(records)
+            added = import_records(records, a.root, active=a.active,
+                                   dedupe=a.dedupe, threshold=a.threshold)
+            _out({"records": before, "imported": len(added), "dedupe": a.dedupe, "entries": added})
         elif a.cmd == "duplicates":
             files = []
             if a.dir:
@@ -96,6 +143,101 @@ def main(argv=None) -> int:
             if a.out:
                 Path(a.out).write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
             _out(rep)
+        elif a.cmd == "quality":
+            files = sorted(Path(a.dir).rglob("records.json")) if a.dir else []
+            files += [Path(f) for f in a.records]
+            recs = []
+            for f in files:
+                for item in json.loads(Path(f).read_text(encoding="utf-8")):
+                    recs.append(dict(item))
+            res = assess_records(recs, include_records=a.details)
+            if a.out:
+                Path(a.out).write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+            _out(res if a.details else res["summary"])
+        elif a.cmd == "dedupe":
+            files = sorted(Path(a.dir).rglob("records.json")) if a.dir else []
+            files += [Path(f) for f in a.records]
+            recs = []
+            for f in files:
+                for item in json.loads(Path(f).read_text(encoding="utf-8")):
+                    recs.append(dict(item))
+            kept, dropped = dedupe_records(recs, threshold=a.threshold)
+            Path(a.out).write_text(json.dumps(kept, ensure_ascii=False, indent=1), encoding="utf-8")
+            rep = {"input": len(recs), "kept": len(kept), "dropped": len(dropped),
+                   "threshold": a.threshold,
+                   "dropped_samples": [{"duplicate_of": d["duplicate_of"], "reason": d["reason"],
+                                        "symptom": str(d["record"].get("symptom", ""))[:160]} for d in dropped[:30]]}
+            if a.report:
+                Path(a.report).write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+            _out(rep)
+        elif a.cmd == "batch":
+            files = sorted(Path(a.inputs_dir).glob("*.txt")) if a.inputs_dir else []
+            files += [Path(f) for f in a.inputs]
+            if not files:
+                raise PipelineError("no input files")
+            out_root = Path(a.out)
+            out_root.mkdir(parents=True, exist_ok=True)
+
+            def _one(item):
+                i, p = item
+                rd = out_root / f"{i:03d}_{p.stem}"
+                try:
+                    text = p.read_text(encoding="utf-8")
+                    kw = dict(
+                        preset=a.preset, timeout=a.timeout, cwd=a.cwd or None,
+                        source=str(p.resolve()), quarantine=not a.strict, resume=a.resume,
+                        price_in_per_1m=a.price_in_per_1m, price_out_per_1m=a.price_out_per_1m,
+                    )
+                    if a.preset == "kv" and a.chunk_chars > 0:
+                        m = run_chunked(text, rd, a.llm_cmd, chunk_chars=a.chunk_chars, **kw)
+                    else:
+                        m = run_pipeline(text, rd, a.llm_cmd, **kw)
+                    return {"index": i, "input": str(p), "run_dir": str(rd), "ok": True,
+                            "records": m.get("records"), "quarantined": m.get("quarantined"),
+                            "usage": m.get("usage"), "quality": m.get("quality")}
+                except Exception as e:
+                    return {"index": i, "input": str(p), "run_dir": str(rd), "ok": False, "error": str(e)}
+
+            items = list(enumerate(files, 1))
+            if a.workers > 1:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=a.workers) as ex:
+                    results = list(ex.map(_one, items))
+            else:
+                results = [_one(it) for it in items]
+            usage_tot = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cost_usd": 0.0, "calls": 0, "resumed": 0}
+            for r in results:
+                u = r.get("usage") or {}
+                for k in ("prompt_tokens", "completion_tokens", "total_tokens", "calls", "resumed"):
+                    usage_tot[k] += int(u.get(k, 0) or 0)
+                usage_tot["cost_usd"] += float(u.get("cost_usd", 0.0) or 0.0)
+            imported = None
+            if a.journal_root:
+                all_recs = []
+                for r in results:
+                    if not r.get("ok"):
+                        continue
+                    rp = Path(r["run_dir"]) / "records.json"
+                    if rp.exists():
+                        try:
+                            all_recs += json.loads(rp.read_text(encoding="utf-8"))
+                        except Exception:
+                            pass
+                if all_recs:
+                    added = import_records(all_recs, a.journal_root, active=False,
+                                           dedupe=a.dedupe, threshold=0.85)
+                    imported = len(added)
+            summary = {
+                "files": len(results),
+                "ok": sum(1 for r in results if r.get("ok")),
+                "failed": sum(1 for r in results if not r.get("ok")),
+                "records": sum(int(r.get("records") or 0) for r in results if r.get("ok")),
+                "quarantined": sum(int(r.get("quarantined") or 0) for r in results if r.get("ok")),
+                "usage": usage_tot,
+                "journal_imported": imported,
+                "results": results,
+            }
+            (out_root / "batch_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+            _out(summary)
     except (PipelineError, OSError, ValueError) as e:
         print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
         return 1
