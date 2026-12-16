@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prompt-pipeline"
+version = "0.1.0"
+description = "Four-stage prompt pipeline: keywords -> semantic graph -> structure -> final text, plus Knowledge Vault record extraction"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+prompt-pipeline = "prompt_pipeline.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
