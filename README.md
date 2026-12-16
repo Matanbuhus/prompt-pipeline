@@ -71,8 +71,11 @@ python -m prompt_pipeline run --input errors.txt --out runs/kv \
 python -m prompt_pipeline import-kv --records runs/kv/records.json --root .
 ```
 
-Импортированные записи по умолчанию кладутся в архив как кандидаты (`--active` делает их
-активными); дубликаты по `where + symptom` пропускаются.
+Финальный JSON обязан содержать дословную `quote`; конвейер проверяет вхождение
+цитаты в исходный текст и только потом пишет `records.json`. Импортированные записи
+кладутся в архив как кандидаты (`proposed`); для активации нужно подтверждение
+`python -m agent_reliability journal confirm --root . --ids E-001 --confirm`.
+Дубликаты по `where + symptom + cause + rule + quote` пропускаются.
 
 ## Python API
 

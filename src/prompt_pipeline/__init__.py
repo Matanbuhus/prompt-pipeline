@@ -9,9 +9,9 @@ from .pipeline import (
     run_pipeline,
     status,
 )
-from .kv import import_records, parse_records
+from .kv import ground_records, import_records, parse_records, quote_in_source
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "PipelineError",
@@ -22,6 +22,8 @@ __all__ = [
     "run_pipeline",
     "status",
     "parse_records",
+    "ground_records",
+    "quote_in_source",
     "import_records",
     "__version__",
 ]

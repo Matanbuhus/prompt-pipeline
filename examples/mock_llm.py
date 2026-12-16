@@ -21,6 +21,7 @@ if "Этап 4" in p:
                 "symptom": "AttributeError in parser after rename",
                 "cause": "renamed field without updating references",
                 "rule": "grep all references after renaming a field",
+                "quote": "после переименования поля",
                 "where": "parser.py",
             }
         ], ensure_ascii=False))

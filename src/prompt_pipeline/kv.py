@@ -8,7 +8,17 @@ from typing import Any, Dict, List
 
 from .pipeline import PipelineError
 
-REQUIRED = ("symptom", "cause", "rule")
+REQUIRED = ("symptom", "cause", "rule", "quote")
+
+
+def _norm(text: str) -> str:
+    t = (text or "").replace("ё", "е").replace("Ё", "Е")
+    return re.sub(r"\s+", " ", t).strip().lower()
+
+
+def quote_in_source(quote: str, source_text: str) -> bool:
+    q = _norm(quote)
+    return bool(q) and q in _norm(source_text)
 
 
 def parse_records(text: str) -> List[Dict[str, str]]:
@@ -46,9 +56,31 @@ def parse_records(text: str) -> List[Dict[str, str]]:
                 "symptom": str(item["symptom"]).strip(),
                 "cause": str(item["cause"]).strip(),
                 "rule": str(item["rule"]).strip(),
+                "quote": str(item["quote"]).strip(),
                 "where": str(item.get("where", "")).strip(),
+                "source": str(item.get("source", "")).strip(),
             }
         )
+    return out
+
+
+def ground_records(
+    records: List[Dict[str, str]],
+    source_text: str,
+    source_name: str = "",
+) -> List[Dict[str, str]]:
+    """Verify each quote occurs in source_text; attach source and quote_verified."""
+    out: List[Dict[str, str]] = []
+    for n, r in enumerate(records, 1):
+        if not quote_in_source(r.get("quote", ""), source_text):
+            raise PipelineError(
+                f"record {n}: quote not found in source ({r.get('quote', '')[:80]!r})"
+            )
+        rr = dict(r)
+        if source_name:
+            rr["source"] = source_name
+        rr["quote_verified"] = "true"
+        out.append(rr)
     return out
 
 
@@ -57,11 +89,15 @@ def import_records(
     journal_root: str | Path,
     active: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Add parsed records to an agent-reliability ErrorJournal.
+    """Add parsed records to an agent-reliability ErrorJournal as proposed candidates.
 
-    Requires the ``agent_reliability`` package to be importable (installed or
-    PYTHONPATH including its src directory).
+    Records are always imported as proposed/archived; promotion to active requires
+    an explicit ``journal confirm --confirm`` after human review.
     """
+    if active:
+        raise PipelineError(
+            "imports are proposed candidates; confirm them after review via journal confirm --confirm"
+        )
     try:
         from agent_reliability import ErrorJournal  # type: ignore
     except Exception as e:
@@ -71,7 +107,7 @@ def import_records(
     jr = ErrorJournal(journal_root)
 
     def _key(r: Dict[str, str]) -> str:
-        return "|".join(str(r.get(k, "")) for k in ("where", "symptom", "cause", "rule"))
+        return "|".join(str(r.get(k, "")) for k in ("where", "symptom", "cause", "rule", "quote"))
 
     existing = {_key(x) for x in jr.load(all=True)}
     added: List[Dict[str, Any]] = []
@@ -79,7 +115,11 @@ def import_records(
         key = _key(r)
         if key in existing:
             continue
-        rec = jr.add(r["category"], r["symptom"], r["cause"], r["rule"], r.get("where", ""), active=active)
+        rec = jr.add(
+            r["category"], r["symptom"], r["cause"], r["rule"], r.get("where", ""),
+            active=False, quote=r.get("quote", ""), source=r.get("source", ""),
+            status="proposed",
+        )
         added.append(rec)
         existing.add(key)
     return added

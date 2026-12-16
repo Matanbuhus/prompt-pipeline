@@ -54,9 +54,12 @@ def main(argv=None) -> int:
             _out(prepare_run(text, a.out, a.preset))
         elif a.cmd == "run":
             text = Path(a.input).read_text(encoding="utf-8")
-            meta = run_pipeline(text, a.out, a.llm_cmd, preset=a.preset, timeout=a.timeout, cwd=a.cwd or None)
+            meta = run_pipeline(
+                text, a.out, a.llm_cmd, preset=a.preset, timeout=a.timeout,
+                cwd=a.cwd or None, source=str(Path(a.input).resolve()),
+            )
             if a.preset == "kv":
-                records = parse_records(Path(a.out, "04_output.md").read_text(encoding="utf-8"))
+                records = json.loads(Path(a.out, "records.json").read_text(encoding="utf-8"))
                 meta["records"] = len(records)
                 if a.journal_root:
                     added = import_records(records, a.journal_root, active=a.active)

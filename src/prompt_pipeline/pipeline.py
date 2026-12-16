@@ -147,6 +147,7 @@ KV = [
 
 Верни ТОЛЬКО список кандидатов, без вводных слов и пояснений. Формат каждого кандидата:
 ### Кандидат N
+- quote: дословная фрагмент-цитата из исходного текста (точная подстрока, не перефразировать)
 - symptom: ...
 - cause: ...
 - rule: ...
@@ -167,6 +168,7 @@ KV = [
 
 Верни ТОЛЬКО список записей-кандидатов, без вводных слов и пояснений. Формат:
 ### Запись N
+- quote: дословная цитата из исходного текста (точная подстрока)
 - symptom: ...
 - cause: ...
 - rule: ...
@@ -181,14 +183,15 @@ KV = [
 
 **Роль:** инженер данных.
 Преобразуй записи из этапа 2 в JSON-массив записей Knowledge Vault.
-Оставь только записи с непустыми symptom, cause и rule.
+Оставь только записи с непустыми symptom, cause, rule и quote; quote должна быть
+дословной подстрокой исходного текста.
 
 Вход:
 {{ВХОД}}
 
 Верни ТОЛЬКО валидный JSON-массив без пояснений и без markdown-обёртки:
 [
-  {"category": "code|infra|process|...", "symptom": "...", "cause": "...", "rule": "...", "where": "..."}
+  {"category": "code|infra|process|...", "symptom": "...", "cause": "...", "rule": "...", "quote": "...", "where": "..."}
 ]
 """,
     ),
@@ -198,7 +201,8 @@ KV = [
         """# Этап 4. Финальная проверка JSON
 
 **Роль:** валидатор.
-Проверь, что каждая запись содержит category, symptom, cause, rule;
+Проверь, что каждая запись содержит category, symptom, cause, rule, quote;
+quote должна быть непустой дословной подстрокой исходного текста;
 убери пустые записи и дубли. Ничего не добавляй от себя.
 
 Вход:
@@ -286,6 +290,7 @@ def run_pipeline(
     preset: str = "generic",
     timeout: int = 300,
     cwd: Optional[str] = None,
+    source: str = "",
 ) -> Dict[str, Any]:
     stages = get_stages(preset)
     if not llm_cmd:
@@ -314,9 +319,10 @@ def run_pipeline(
         )
         previous = output
     if preset == "kv":
-        from .kv import parse_records
+        from .kv import ground_records, parse_records
 
         records = parse_records(previous)
+        records = ground_records(records, input_text, source_name=source)
         (d / "records.json").write_text(json.dumps(records, ensure_ascii=False, indent=1), encoding="utf-8")
         meta["records"] = len(records)
     (d / "run.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")

@@ -25,7 +25,7 @@ import sys
 p = sys.stdin.read()
 if "Этап 4" in p:
     if "Knowledge Vault" in p or "Валидатор" in p or "валидный JSON" in p:
-        print('[{"category": "code", "symptom": "AttributeError in parser", "cause": "renamed field", "rule": "grep references after rename", "where": "parser.py"}]')
+        print('[{"category": "code", "symptom": "AttributeError in parser", "cause": "renamed field", "rule": "grep references after rename", "quote": "AttributeError", "where": "parser.py"}]')
     else:
         print("ФИНАЛЬНЫЙ ТЕКСТ")
 elif "Этап 3" in p:
@@ -86,8 +86,21 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(PipelineError):
             parse_records('[{"category": "code", "symptom": "x"}]')
         self.assertEqual(
-            parse_records('```json\n[{"symptom":"s","cause":"c","rule":"r"}]\n```')[0]["category"], "text"
+            parse_records('```json\n[{"symptom":"s","cause":"c","rule":"r","quote":"q"}]\n```')[0]["category"],
+            "text",
         )
+
+    def test_ungrounded_quote_rejected(self):
+        bad = self.root / "bad_mock.py"
+        bad.write_text(
+            'import sys, json\nsys.stdin.read()\n'
+            'print(json.dumps([{"category":"code","symptom":"s","cause":"c",'
+            '"rule":"r","quote":"THERE IS NO SUCH QUOTE IN INPUT"}]))\n',
+            encoding="utf-8",
+        )
+        cmd = f'"{sys.executable}" "{bad}"'
+        with self.assertRaises(PipelineError):
+            run_pipeline("реальный текст без такой цитаты", self.root / "bad", cmd, preset="kv")
 
     def test_unknown_preset(self):
         with self.assertRaises(PipelineError):
