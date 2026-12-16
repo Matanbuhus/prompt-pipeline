@@ -69,10 +69,14 @@ def import_records(
             "agent_reliability is not importable; install it or add its src to PYTHONPATH"
         ) from e
     jr = ErrorJournal(journal_root)
-    existing = {str(x.get("where", "")) + "|" + str(x.get("symptom", "")) for x in jr.load(all=True)}
+
+    def _key(r: Dict[str, str]) -> str:
+        return "|".join(str(r.get(k, "")) for k in ("where", "symptom", "cause", "rule"))
+
+    existing = {_key(x) for x in jr.load(all=True)}
     added: List[Dict[str, Any]] = []
     for r in records:
-        key = r.get("where", "") + "|" + r["symptom"]
+        key = _key(r)
         if key in existing:
             continue
         rec = jr.add(r["category"], r["symptom"], r["cause"], r["rule"], r.get("where", ""), active=active)
