@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prompt-pipeline"
-version = "0.3.0"
+version = "0.3.1"
 description = "Four-stage prompt pipeline: keywords -> semantic graph -> structure -> final text, plus Knowledge Vault record extraction"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -17,3 +17,6 @@ prompt-pipeline = "prompt_pipeline.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+prompt_pipeline = ["data/*.json"]

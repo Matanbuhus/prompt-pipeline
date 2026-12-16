@@ -10,6 +10,8 @@ import re
 from collections import Counter
 from typing import Any, Dict, List
 
+from .pine_api_check import check_text
+
 _WORD = re.compile(r"[0-9a-zа-я_]+")
 _MISSING = re.compile(
     r"^(?:не\s+указан\w*|не\s+известн\w*|не\s+придуман\w*|нет\s+данных|не\s+определен\w*|"
@@ -75,6 +77,10 @@ def assess_record(r: Dict[str, Any]) -> Dict[str, Any]:
         truth += 10
     else:
         flags.append("weak_source_support")
+    pine = check_text("\n".join(x for x in (rule, symptom, cause, quote) if x))
+    if pine["unknown"]:
+        flags.append("unknown_pine_api")
+        truth -= 25
     # quoted source can itself be wrong; never claim objective truth
     truth = max(0, min(100, truth))
     if truth >= 75 and "quote_unverified" not in flags and "tautology" not in flags:
@@ -115,6 +121,8 @@ def assess_record(r: Dict[str, Any]) -> Dict[str, Any]:
         use -= 10
     if truth_status == "source_supported":
         use += 10
+    if pine["unknown"]:
+        use -= 25
     use = max(0, min(100, use))
     level = "high" if use >= 70 else "medium" if use >= 45 else "low"
 
@@ -125,6 +133,7 @@ def assess_record(r: Dict[str, Any]) -> Dict[str, Any]:
             "external_verified": False,
         },
         "usefulness": {"score": use, "level": level},
+        "pine_api": {"identifiers": pine["identifiers"], "unknown": pine["unknown"]},
         "flags": sorted(set(flags)),
     }
 

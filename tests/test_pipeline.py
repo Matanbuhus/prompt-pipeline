@@ -18,6 +18,8 @@ from prompt_pipeline import (
     duplicate_report,
     import_records,
     parse_records,
+    pine_check_records,
+    pine_check_text,
     prepare_run,
     run_chunked,
     run_pipeline,
@@ -179,6 +181,22 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(meta2["usage"]["calls"], 0)
         self.assertEqual(meta2["usage"]["resumed"], 4)
         self.assertTrue(all(s["cached"] for s in meta2["stages"]))
+
+    def test_pine_api_check(self):
+        ok = pine_check_text("x = ta.percentile_nearest_rank(close, 20, 95) + math.sqrt(2)")
+        self.assertTrue(ok["ok"])
+        self.assertIn("ta.percentile_nearest_rank", ok["known"])
+        self.assertIn("math.sqrt", ok["known"])
+        bad = pine_check_text("x = ta.percentilerank(close, 20) // ta.fake()\n// ta.nope()\nmsg = \"ta.also_fake()\"")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["unknown"], ["ta.percentilerank"])
+        rec = {"rule": "use ta.percentilerank()", "symptom": "x", "cause": "y", "quote": "use ta.percentilerank"}
+        res = pine_check_records([rec])
+        self.assertEqual(res["records_with_unknown"], 1)
+        self.assertFalse(res["ready"])
+        q = assess_record({**rec, "category": "code", "quote_verified": "true"})
+        self.assertIn("unknown_pine_api", q["flags"])
+        self.assertEqual(q["truth"]["status"], "needs_review")
 
     def test_dedupe_records(self):
         recs = [{"symptom": "s", "cause": "c", "rule": "use foo and bar", "quote": "q", "where": "a"},

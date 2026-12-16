@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 — 2026-12-17
+
+- `pine-api-check` / `pine_api_check`: check `ta.*` and `math.*` identifiers against
+  a bundled Pine Script v6 reference snapshot (ta 67, math 28); ignores comments and
+  string literals; catches non-existent replacements such as `ta.percentilerank`
+  while accepting `ta.percentile_nearest_rank`.
+- Integrated into `quality`: unknown Pine API identifiers add the `unknown_pine_api`
+  flag and lower truth/usefulness (record still needs human/external review).
+- Optional custom reference JSON via `--reference`; `--strict` exits 1 on unknowns.
+- 14 tests.
+
 ## 0.3.0 — 2026-12-17
 
 - Truth-support/usefulness triage (`assess_record(s)`, `quality.json`, `quality` CLI);

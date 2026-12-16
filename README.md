@@ -84,6 +84,7 @@ python -m prompt_pipeline import-kv --records runs/kv/records.json --root .
 ```bash
 python -m prompt_pipeline duplicates --dir runs --threshold 0.85
 python -m prompt_pipeline quality --dir runs --out quality.json
+python -m prompt_pipeline pine-api-check --dir runs --out pine_api.json --strict
 python -m prompt_pipeline dedupe --dir runs --out deduped.json --threshold 0.8
 python -m prompt_pipeline batch --inputs-dir texts --out batch --llm-cmd "your-llm" \
   --chunk-chars 100000 --workers 6 --resume --price-in-per-1m 0.27 --price-out-per-1m 1.10

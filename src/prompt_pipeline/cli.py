@@ -11,6 +11,7 @@ from .duplicates import dedupe_records, duplicate_report
 from .kv import import_records, parse_records
 from .pipeline import PipelineError, prepare_run, run_chunked, run_pipeline, status
 from .quality import assess_records
+from .pine_api_check import check_records as pine_check_records
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -76,6 +77,14 @@ def main(argv=None) -> int:
     dd.add_argument("--threshold", type=float, default=0.85)
     dd.add_argument("--out", required=True, help="write kept records JSON here")
     dd.add_argument("--report", default="", help="optional dedupe report JSON path")
+
+    pa = sub.add_parser("pine-api-check", aliases=["pine_api_check"],
+                        help="check ta.*/math.* identifiers against Pine v6 reference")
+    pa.add_argument("--dir", default="")
+    pa.add_argument("--records", action="append", default=[])
+    pa.add_argument("--out", default="")
+    pa.add_argument("--reference", default="", help="optional JSON reference (namespaces -> names)")
+    pa.add_argument("--strict", action="store_true", help="exit 1 if unknown identifiers are found")
 
     b = sub.add_parser("batch", help="run multiple text files with resume and usage/cost summary")
     b.add_argument("--inputs-dir", default="")
@@ -170,6 +179,19 @@ def main(argv=None) -> int:
             if a.report:
                 Path(a.report).write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
             _out(rep)
+        elif a.cmd in ("pine-api-check", "pine_api_check"):
+            files = sorted(Path(a.dir).rglob("records.json")) if a.dir else []
+            files += [Path(f) for f in a.records]
+            recs = []
+            for f in files:
+                for item in json.loads(Path(f).read_text(encoding="utf-8")):
+                    recs.append(dict(item))
+            res = pine_check_records(recs, reference_path=a.reference or None)
+            if a.out:
+                Path(a.out).write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+            _out(res)
+            if a.strict and not res.get("ready", False):
+                return 1
         elif a.cmd == "batch":
             files = sorted(Path(a.inputs_dir).glob("*.txt")) if a.inputs_dir else []
             files += [Path(f) for f in a.inputs]
