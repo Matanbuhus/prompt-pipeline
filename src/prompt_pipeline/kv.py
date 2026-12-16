@@ -87,6 +87,33 @@ def ground_records(
     return out
 
 
+def ground_records_partial(
+    records: List[Dict[str, str]],
+    source_text: str,
+    source_name: str = "",
+) -> tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+    """Split records into verified and quarantined (bad quote) lists.
+
+    Unlike ground_records, one hallucinated quote does not discard the whole run:
+    invalids go to a quarantine list with quote_verified='false' and a reason.
+    """
+    valid: List[Dict[str, str]] = []
+    invalid: List[Dict[str, str]] = []
+    for n, r in enumerate(records, 1):
+        rr = dict(r)
+        if source_name:
+            rr["source"] = source_name
+        if quote_in_source(r.get("quote", ""), source_text):
+            rr["quote_verified"] = "true"
+            valid.append(rr)
+        else:
+            rr["quote_verified"] = "false"
+            rr["quarantine_reason"] = "quote not found in source"
+            rr["record_index"] = str(n)
+            invalid.append(rr)
+    return valid, invalid
+
+
 def import_records(
     records: List[Dict[str, str]],
     journal_root: str | Path,

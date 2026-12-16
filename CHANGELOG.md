@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 — 2026-12-17
+
+- KV runs default to **quarantine** mode: records with ungrounded quotes go to
+  `quarantine.json` (`quote_verified: false`, `quarantine_reason`) instead of
+  failing the whole chat; `--strict` keeps the old fail-fast behavior.
+- New `duplicates` CLI + `duplicate_report()` (exact and token-Jaccard near
+  duplicates) for scaling review.
+- Tests: 9 (quarantine keeps valid records, duplicate report).
+
 ## 0.2.0 — 2026-12-16
 
 - `kv` preset requires a verbatim `quote` in the final JSON and validates it

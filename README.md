@@ -75,6 +75,15 @@ python -m prompt_pipeline import-kv --records runs/kv/records.json --root .
 цитаты в исходный текст и только потом пишет `records.json`. Импортированные записи
 кладутся в архив как кандидаты (`proposed`); для активации нужно подтверждение
 `python -m agent_reliability journal confirm --root . --ids E-001 --confirm`.
+
+По умолчанию `kv` работает в режиме **карантина**: записи с недоказанной цитатой
+попадают в `quarantine.json` (`quote_verified: false`), а не роняют весь чат.
+Флаг `--strict` возвращает старое поведение (падение при любой плохой цитате).
+Отчёт по дублям:
+
+```bash
+python -m prompt_pipeline duplicates --dir runs --threshold 0.85
+```
 Дубликаты по `where + symptom + cause + rule + quote` пропускаются.
 
 ## Python API

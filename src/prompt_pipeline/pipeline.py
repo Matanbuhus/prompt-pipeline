@@ -296,6 +296,7 @@ def run_pipeline(
     timeout: int = 300,
     cwd: Optional[str] = None,
     source: str = "",
+    quarantine: bool = True,
 ) -> Dict[str, Any]:
     stages = get_stages(preset)
     if not llm_cmd:
@@ -324,12 +325,21 @@ def run_pipeline(
         )
         previous = output
     if preset == "kv":
-        from .kv import ground_records, parse_records
+        from .kv import ground_records, ground_records_partial, parse_records
 
         records = parse_records(previous)
-        records = ground_records(records, input_text, source_name=source)
-        (d / "records.json").write_text(json.dumps(records, ensure_ascii=False, indent=1), encoding="utf-8")
-        meta["records"] = len(records)
+        if quarantine:
+            valid, invalid = ground_records_partial(records, input_text, source_name=source)
+            (d / "records.json").write_text(json.dumps(valid, ensure_ascii=False, indent=1), encoding="utf-8")
+            (d / "quarantine.json").write_text(json.dumps(invalid, ensure_ascii=False, indent=1), encoding="utf-8")
+            meta["records"] = len(valid)
+            meta["quarantined"] = len(invalid)
+        else:
+            records = ground_records(records, input_text, source_name=source)
+            (d / "records.json").write_text(json.dumps(records, ensure_ascii=False, indent=1), encoding="utf-8")
+            (d / "quarantine.json").write_text("[]", encoding="utf-8")
+            meta["records"] = len(records)
+            meta["quarantined"] = 0
     (d / "run.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     return meta
 

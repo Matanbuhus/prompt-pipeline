@@ -13,6 +13,7 @@ if CORE_SRC.exists():
 
 from prompt_pipeline import (
     PipelineError,
+    duplicate_report,
     import_records,
     parse_records,
     prepare_run,
@@ -100,7 +101,37 @@ class PipelineTests(unittest.TestCase):
         )
         cmd = f'"{sys.executable}" "{bad}"'
         with self.assertRaises(PipelineError):
-            run_pipeline("реальный текст без такой цитаты", self.root / "bad", cmd, preset="kv")
+            run_pipeline("реальный текст без такой цитаты", self.root / "bad", cmd, preset="kv", quarantine=False)
+
+    def test_quarantine_keeps_valid_records(self):
+        mock = self.root / "mixed_mock.py"
+        mock.write_text(
+            'import sys, json\nsys.stdin.read()\n'
+            'print(json.dumps(['
+            '{"category":"code","symptom":"s1","cause":"c1","rule":"r1","quote":"AttributeError"},'
+            '{"category":"code","symptom":"s2","cause":"c2","rule":"r2","quote":"NO SUCH QUOTE"}]))\n',
+            encoding="utf-8",
+        )
+        cmd = f'"{sys.executable}" "{mock}"'
+        meta = run_pipeline("баг: AttributeError в парсере", self.root / "mixed", cmd, preset="kv")
+        self.assertEqual(meta["records"], 1)
+        self.assertEqual(meta["quarantined"], 1)
+        recs = json.loads((self.root / "mixed" / "records.json").read_text(encoding="utf-8"))
+        self.assertEqual(recs[0]["quote_verified"], "true")
+        q = json.loads((self.root / "mixed" / "quarantine.json").read_text(encoding="utf-8"))
+        self.assertEqual(q[0]["quote_verified"], "false")
+        self.assertIn("quote not found", q[0]["quarantine_reason"])
+
+    def test_duplicate_report(self):
+        recs = [
+            {"symptom": "Pine error color", "cause": "wrong param", "rule": "use text_color and bgcolor", "quote": "q", "where": "a"},
+            {"symptom": "Pine error color", "cause": "wrong param", "rule": "use text_color and bgcolor", "quote": "q", "where": "a"},
+            {"symptom": "no holdout", "cause": "overfitting risk", "rule": "reserve a holdout set", "quote": "q2", "where": "b"},
+        ]
+        rep = duplicate_report(recs)
+        self.assertEqual(rep["records"], 3)
+        self.assertEqual(rep["exact_duplicate_groups"], 1)
+        self.assertGreaterEqual(rep["duplicate_records"], 2)
 
     def test_unknown_preset(self):
         with self.assertRaises(PipelineError):
