@@ -50,6 +50,9 @@ def parse_records(text: str) -> List[Dict[str, str]]:
         for key in REQUIRED:
             if not str(item.get(key, "")).strip():
                 raise PipelineError(f"record {n} has empty {key}")
+        for key in ("symptom", "cause", "rule", "quote", "where", "source"):
+            if len(str(item.get(key, ""))) > 4000:
+                raise PipelineError(f"record {n} field {key} is too long (>4000 chars)")
         out.append(
             {
                 "category": str(item.get("category") or item.get("cat") or "text").strip(),
