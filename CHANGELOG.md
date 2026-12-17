@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 — 2026-12-17
+
+- `claims-check` now treats economy/markets/macro/rates/inflation/oil/gold/crypto terms
+  as financial content and requires disclaimers + conflict disclosure.
+- Policy docs: all finance/trading/economy articles must carry disclaimer + conflict disclosure.
+- 15 tests.
+
 ## 0.4.0 — 2026-12-17
 
 - `claims-check`: financial-claims / disclosure triage (`guaranteed_return`,

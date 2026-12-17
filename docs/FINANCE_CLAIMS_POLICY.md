@@ -5,6 +5,12 @@ financial bloggers and ethics code reported in December 2026 (Bank of Russia / I
 target Q1 2027): no guaranteed-return promises, no audience manipulation, no hidden
 investment advice, no promotion of illegal financial services, disclose conflicts.
 
+**Mandatory rule for our publications:** every article related to finance, trading or the
+economy (including CGT, markets, macro, crypto, oil/gold, rates, inflation) must include a
+short disclaimer + conflict-of-interest disclosure. `claims-check --strict` enforces this
+as a pre-publication gate; "economy" topics are detected by the `_FIN` list in
+`claims_check.py`.
+
 Source: https://incrussia.ru/news/finansovym-blogeram-zapretyat-obeshhat-garantirovannuyu-dohodnost/
 
 ## Run

@@ -198,6 +198,10 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(good["violations"], [])
         neg = check_financial_claims("Мы не обещаем гарантированную доходность.")
         self.assertFalse(any(v["id"] == "guaranteed_return" for v in neg["violations"]))
+        economy = check_financial_claims("Экономика замедляется, инфляция и ставка ЦБ растут.")
+        self.assertTrue(economy["is_financial"])
+        self.assertIn("not_investment_advice", economy["missing_disclosures"])
+        self.assertIn("risk", economy["missing_disclosures"])
 
     def test_pine_api_check(self):
         ok = pine_check_text("x = ta.percentile_nearest_rank(close, 20, 95) + math.sqrt(2)")

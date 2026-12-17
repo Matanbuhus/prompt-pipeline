@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prompt-pipeline"
-version = "0.4.0"
+version = "0.4.1"
 description = "Four-stage prompt pipeline: keywords -> semantic graph -> structure -> final text, plus Knowledge Vault record extraction"
 readme = "README.md"
 requires-python = ">=3.9"
