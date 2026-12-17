@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 — 2026-12-17
+
+- `claims-check`: financial-claims / disclosure triage (`guaranteed_return`,
+  `manipulation`, `hidden_advice`, `illegal_service`; required `not_investment_advice`,
+  `risk`, `conflict` disclosures when financial terms are present); CLI with `--strict`.
+- `docs/FINANCE_CLAIMS_POLICY.md` checklist and disclaimer; not legal advice.
+- `agent-reliability` core 0.8.0 adds portable **Agent Skill**
+  (`skills/agent-reliability/SKILL.md` + references).
+- 15 tests.
+
 ## 0.3.1 — 2026-12-17
 
 - `pine-api-check` / `pine_api_check`: check `ta.*` and `math.*` identifiers against

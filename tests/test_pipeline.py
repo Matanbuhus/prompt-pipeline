@@ -14,6 +14,7 @@ if CORE_SRC.exists():
 from prompt_pipeline import (
     PipelineError,
     assess_record,
+    check_financial_claims,
     dedupe_records,
     duplicate_report,
     import_records,
@@ -181,6 +182,22 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(meta2["usage"]["calls"], 0)
         self.assertEqual(meta2["usage"]["resumed"], 4)
         self.assertTrue(all(s["cached"] for s in meta2["stages"]))
+
+    def test_financial_claims_check(self):
+        bad = check_financial_claims("Гарантируем доходность 30% годовых без риска. Рекомендую купить сейчас.")
+        ids = {v["id"] for v in bad["violations"]}
+        self.assertIn("guaranteed_return", ids)
+        self.assertIn("hidden_advice", ids)
+        self.assertFalse(bad["ok"])
+        good = check_financial_claims(
+            "Это не является индивидуальной инвестиционной рекомендацией. "
+            "Инвестиции связаны с риском. Конфликт интересов: у автора есть позиция."
+        )
+        self.assertTrue(good["is_financial"])
+        self.assertEqual(good["missing_disclosures"], [])
+        self.assertEqual(good["violations"], [])
+        neg = check_financial_claims("Мы не обещаем гарантированную доходность.")
+        self.assertFalse(any(v["id"] == "guaranteed_return" for v in neg["violations"]))
 
     def test_pine_api_check(self):
         ok = pine_check_text("x = ta.percentile_nearest_rank(close, 20, 95) + math.sqrt(2)")

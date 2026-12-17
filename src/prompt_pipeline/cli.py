@@ -12,6 +12,7 @@ from .kv import import_records, parse_records
 from .pipeline import PipelineError, prepare_run, run_chunked, run_pipeline, status
 from .quality import assess_records
 from .pine_api_check import check_records as pine_check_records
+from .claims_check import check_text as check_financial_claims
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -85,6 +86,12 @@ def main(argv=None) -> int:
     pa.add_argument("--out", default="")
     pa.add_argument("--reference", default="", help="optional JSON reference (namespaces -> names)")
     pa.add_argument("--strict", action="store_true", help="exit 1 if unknown identifiers are found")
+
+    fc = sub.add_parser("claims-check", aliases=["claims_check"],
+                        help="financial-claims / disclosure triage (review aid, not legal advice)")
+    fc.add_argument("--input", action="append", default=[], help="text/markdown file (repeatable)")
+    fc.add_argument("--out", default="")
+    fc.add_argument("--strict", action="store_true", help="exit 1 when any high-risk claim or missing disclosure is found")
 
     b = sub.add_parser("batch", help="run multiple text files with resume and usage/cost summary")
     b.add_argument("--inputs-dir", default="")
@@ -191,6 +198,23 @@ def main(argv=None) -> int:
                 Path(a.out).write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
             _out(res)
             if a.strict and not res.get("ready", False):
+                return 1
+        elif a.cmd in ("claims-check", "claims_check"):
+            files = [Path(f) for f in a.input]
+            results = []
+            for f in files:
+                res = check_financial_claims(Path(f).read_text(encoding="utf-8"))
+                results.append({"file": str(f), **res})
+            summary = {
+                "files": len(results),
+                "ok": all(r["ok"] for r in results),
+                "failed": [r["file"] for r in results if not r["ok"]],
+                "results": results,
+            }
+            if a.out:
+                Path(a.out).write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+            _out(summary)
+            if a.strict and not summary["ok"]:
                 return 1
         elif a.cmd == "batch":
             files = sorted(Path(a.inputs_dir).glob("*.txt")) if a.inputs_dir else []

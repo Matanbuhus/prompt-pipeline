@@ -15,8 +15,9 @@ from .kv import ground_records, ground_records_partial, import_records, parse_re
 from .duplicates import dedupe_records, duplicate_report
 from .quality import assess_record, assess_records
 from .pine_api_check import check_records as pine_check_records, check_text as pine_check_text, load_reference as load_pine_reference
+from .claims_check import check_text as check_financial_claims
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 
 __all__ = [
     "PipelineError",
@@ -40,5 +41,6 @@ __all__ = [
     "pine_check_text",
     "pine_check_records",
     "load_pine_reference",
+    "check_financial_claims",
     "__version__",
 ]
