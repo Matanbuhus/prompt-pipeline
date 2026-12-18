@@ -46,8 +46,10 @@ def main(argv=None) -> int:
     r.add_argument("--strict", action="store_true", help="fail the whole run if any quote is not grounded (default: quarantine bad records)")
     r.add_argument("--chunk-chars", type=int, default=0, help="for kv: split long input into chunks of this size")
     r.add_argument("--resume", action="store_true", help="reuse completed stages/chunks from an earlier run")
-    r.add_argument("--price-in-per-1m", type=float, default=0.0, help="USD per 1M prompt tokens")
+    r.add_argument("--price-in-per-1m", type=float, default=0.0, help="USD per 1M uncached prompt tokens")
     r.add_argument("--price-out-per-1m", type=float, default=0.0, help="USD per 1M completion tokens")
+    r.add_argument("--price-cache-hit-per-1m", type=float, default=None,
+                   help="USD per 1M cached prompt tokens (default: same as --price-in-per-1m)")
     r.add_argument("--dedupe", action="store_true", help="collapse exact/near duplicates before journal import")
 
     s = sub.add_parser("status", help="show stage files in a run directory")
@@ -109,6 +111,7 @@ def main(argv=None) -> int:
     b.add_argument("--dedupe", action="store_true")
     b.add_argument("--price-in-per-1m", type=float, default=0.0)
     b.add_argument("--price-out-per-1m", type=float, default=0.0)
+    b.add_argument("--price-cache-hit-per-1m", type=float, default=None)
 
     a = ap.parse_args(argv)
     try:
@@ -122,6 +125,7 @@ def main(argv=None) -> int:
                 source=str(Path(a.input).resolve()), quarantine=not a.strict,
                 resume=a.resume, price_in_per_1m=a.price_in_per_1m,
                 price_out_per_1m=a.price_out_per_1m,
+                price_cache_hit_per_1m=a.price_cache_hit_per_1m,
             )
             if a.preset == "kv" and a.chunk_chars > 0:
                 meta = run_chunked(text, a.out, a.llm_cmd, chunk_chars=a.chunk_chars, **kwargs)
@@ -233,6 +237,7 @@ def main(argv=None) -> int:
                         preset=a.preset, timeout=a.timeout, cwd=a.cwd or None,
                         source=str(p.resolve()), quarantine=not a.strict, resume=a.resume,
                         price_in_per_1m=a.price_in_per_1m, price_out_per_1m=a.price_out_per_1m,
+                        price_cache_hit_per_1m=a.price_cache_hit_per_1m,
                     )
                     if a.preset == "kv" and a.chunk_chars > 0:
                         m = run_chunked(text, rd, a.llm_cmd, chunk_chars=a.chunk_chars, **kw)

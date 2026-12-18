@@ -183,6 +183,29 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(meta2["usage"]["resumed"], 4)
         self.assertTrue(all(s["cached"] for s in meta2["stages"]))
 
+    def test_cache_aware_cost(self):
+        from prompt_pipeline.pipeline import _normalize_usage, _compute_cost
+        u = _normalize_usage({
+            "prompt_tokens": 5012,
+            "completion_tokens": 2,
+            "total_tokens": 5014,
+            "prompt_cache_hit_tokens": 4864,
+            "prompt_cache_miss_tokens": 148,
+        })
+        self.assertEqual(u["cache_hit_tokens"], 4864)
+        self.assertEqual(u["cache_miss_tokens"], 148)
+        cost, stats = _compute_cost(u, 0.255, 1.02, 0.0051)
+        self.assertAlmostEqual(stats["cost_cache_hit_usd"], 0.0000248064, places=8)
+        self.assertAlmostEqual(stats["cost_cache_miss_usd"], 0.00003774, places=8)
+        self.assertAlmostEqual(stats["cost_completion_usd"], 0.00000204, places=8)
+        self.assertAlmostEqual(cost, 0.0000645864, places=8)
+        self.assertAlmostEqual(stats["cache_hit_rate"], 4864 / 5012, places=5)
+        # OpenAI-style nested cached_tokens is normalized too
+        u2 = _normalize_usage({"prompt_tokens": 100, "completion_tokens": 1,
+                               "prompt_tokens_details": {"cached_tokens": 90}})
+        self.assertEqual(u2["cache_hit_tokens"], 90)
+        self.assertEqual(u2["cache_miss_tokens"], 10)
+
     def test_financial_claims_check(self):
         bad = check_financial_claims("Гарантируем доходность 30% годовых без риска. Рекомендую купить сейчас.")
         ids = {v["id"] for v in bad["violations"]}

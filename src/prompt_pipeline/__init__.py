@@ -1,4 +1,4 @@
-"""Prompt pipeline: staged text analysis and Knowledge Vault extraction."""
+﻿"""Prompt pipeline: staged text analysis and Knowledge Vault extraction."""
 
 from .pipeline import (
     PipelineError,
@@ -17,7 +17,7 @@ from .quality import assess_record, assess_records
 from .pine_api_check import check_records as pine_check_records, check_text as pine_check_text, load_reference as load_pine_reference
 from .claims_check import check_text as check_financial_claims
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 __all__ = [
     "PipelineError",

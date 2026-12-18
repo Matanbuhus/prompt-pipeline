@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.2 — 2026-12-18
+
+- Cache-aware cost accounting: normalize `prompt_cache_hit_tokens` /
+  `prompt_cache_miss_tokens` / `prompt_tokens_details.cached_tokens`;
+  separate hit/miss/completion costs and cache hit rate in `run.json`.
+- New CLI flag `--price-cache-hit-per-1m` (falls back to `--price-in-per-1m`).
+- `deepseek_cli.py` forwards provider cache fields in `@@USAGE`.
+- Docs: `docs/CACHE_AND_COST.md` (high hit rate ≠ low cost; keep static prefix stable).
+- Tests: 16 tests (cache-aware cost).
+
 ## 0.4.1 — 2026-12-17
 
 - `claims-check` now treats economy/markets/macro/rates/inflation/oil/gold/crypto terms

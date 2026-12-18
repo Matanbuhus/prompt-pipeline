@@ -290,6 +290,73 @@ def prepare_run(input_text: str, run_dir: str | Path, preset: str = "generic") -
     return meta
 
 
+def _normalize_usage(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize provider usage, including DeepSeek cache-hit/miss token fields.
+
+    DeepSeek returns prompt_cache_hit_tokens / prompt_cache_miss_tokens;
+    OpenAI-style responses may expose prompt_tokens_details.cached_tokens.
+    Absence of cache fields is preserved (not reported as a zero hit rate).
+    """
+    usage: Dict[str, Any] = {
+        "prompt_tokens": int(raw.get("prompt_tokens") or 0),
+        "completion_tokens": int(raw.get("completion_tokens") or 0),
+        "total_tokens": int(raw.get("total_tokens") or 0),
+        "source": "provider",
+    }
+    details = raw.get("prompt_tokens_details")
+    hit = raw.get("prompt_cache_hit_tokens")
+    if hit is None:
+        hit = raw.get("cache_read_input_tokens")
+    if hit is None and isinstance(details, dict):
+        hit = details.get("cached_tokens")
+    miss = raw.get("prompt_cache_miss_tokens")
+    if hit is not None or miss is not None:
+        hit_i = int(hit or 0)
+        if miss is None:
+            miss_i = max(0, usage["prompt_tokens"] - hit_i)
+        else:
+            miss_i = int(miss)
+        usage["cache_hit_tokens"] = max(0, hit_i)
+        usage["cache_miss_tokens"] = max(0, miss_i)
+    return usage
+
+
+def _compute_cost(
+    usage: Dict[str, Any],
+    price_in_per_1m: float,
+    price_out_per_1m: float,
+    price_cache_hit_per_1m: Optional[float] = None,
+) -> Tuple[float, Dict[str, Any]]:
+    """Compute input/output cost, separating cache hits from misses when known.
+
+    ``price_in_per_1m`` is the uncached-input price. If cache hit pricing is not
+    supplied, cached tokens are charged at the same price (backward-compatible).
+    """
+    prompt_tokens = int(usage.get("prompt_tokens") or 0)
+    completion_tokens = int(usage.get("completion_tokens") or 0)
+    has_cache = "cache_hit_tokens" in usage or "cache_miss_tokens" in usage
+    hit = int(usage.get("cache_hit_tokens") or 0) if has_cache else 0
+    if has_cache:
+        miss = int(usage.get("cache_miss_tokens"))
+        if miss is None:
+            miss = max(0, prompt_tokens - hit)
+    else:
+        miss = prompt_tokens
+    hit_price = price_in_per_1m if price_cache_hit_per_1m is None else price_cache_hit_per_1m
+    cost_hit = (hit / 1_000_000.0) * hit_price
+    cost_miss = (miss / 1_000_000.0) * price_in_per_1m
+    cost_out = (completion_tokens / 1_000_000.0) * price_out_per_1m
+    stats: Dict[str, Any] = {
+        "cost_cache_hit_usd": round(cost_hit, 8),
+        "cost_cache_miss_usd": round(cost_miss, 8),
+        "cost_completion_usd": round(cost_out, 8),
+    }
+    if has_cache:
+        denom = hit + miss
+        stats["cache_hit_rate"] = round(hit / denom, 6) if denom > 0 else None
+    return round(cost_hit + cost_miss + cost_out, 8), stats
+
+
 def _call_llm(command: str, prompt: str, timeout: int = 300, cwd: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
     env = os.environ.copy()
     env.setdefault("PYTHONIOENCODING", "utf-8")
@@ -320,12 +387,7 @@ def _call_llm(command: str, prompt: str, timeout: int = 300, cwd: Optional[str] 
             try:
                 raw = json.loads(line[len(USAGE_PREFIX):].strip())
                 if isinstance(raw, dict):
-                    usage = {
-                        "prompt_tokens": int(raw.get("prompt_tokens") or 0),
-                        "completion_tokens": int(raw.get("completion_tokens") or 0),
-                        "total_tokens": int(raw.get("total_tokens") or 0),
-                        "source": "provider",
-                    }
+                    usage = _normalize_usage(raw)
             except Exception:
                 usage = None
     if usage is None:
@@ -349,6 +411,7 @@ def run_pipeline(
     resume: bool = False,
     price_in_per_1m: float = 0.0,
     price_out_per_1m: float = 0.0,
+    price_cache_hit_per_1m: Optional[float] = None,
     source_text: Optional[str] = None,
 ) -> Dict[str, Any]:
     stages = get_stages(preset)
@@ -375,7 +438,12 @@ def run_pipeline(
         "input_sha256": input_hash,
         "resume": bool(resume),
         "stages": [],
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cost_usd": None, "calls": 0, "resumed": 0, "estimated": False},
+        "usage": {
+            "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+            "cost_usd": None, "calls": 0, "resumed": 0, "estimated": False,
+            "cache_hit_tokens": 0, "cache_miss_tokens": 0, "cache_measured": False,
+            "cost_cache_hit_usd": 0.0, "cost_cache_miss_usd": 0.0,
+        },
     }
     for i, st in enumerate(stages, 1):
         stage_input = _stage_input(preset, st, input_text, previous)
@@ -402,15 +470,22 @@ def run_pipeline(
         else:
             output, usage = _call_llm(llm_cmd, prompt, timeout=timeout, cwd=cwd)
             out_file.write_text(output + "\n", encoding="utf-8")
-        cost = (usage.get("prompt_tokens", 0) / 1_000_000.0) * price_in_per_1m + (
-            usage.get("completion_tokens", 0) / 1_000_000.0
-        ) * price_out_per_1m
+        cost, cost_stats = _compute_cost(
+            usage, price_in_per_1m, price_out_per_1m, price_cache_hit_per_1m
+        )
         usage2 = dict(usage)
-        usage2["cost_usd"] = round(cost, 8)
+        usage2.update(cost_stats)
+        usage2["cost_usd"] = cost
         u = meta["usage"]
         u["prompt_tokens"] += int(usage2.get("prompt_tokens", 0))
         u["completion_tokens"] += int(usage2.get("completion_tokens", 0))
         u["total_tokens"] += int(usage2.get("total_tokens", 0))
+        if "cache_hit_tokens" in usage2 or "cache_miss_tokens" in usage2:
+            u["cache_measured"] = True
+            u["cache_hit_tokens"] += int(usage2.get("cache_hit_tokens", 0))
+            u["cache_miss_tokens"] += int(usage2.get("cache_miss_tokens", 0))
+        u["cost_cache_hit_usd"] = round(float(u.get("cost_cache_hit_usd", 0.0)) + float(usage2.get("cost_cache_hit_usd", 0.0)), 8)
+        u["cost_cache_miss_usd"] = round(float(u.get("cost_cache_miss_usd", 0.0)) + float(usage2.get("cost_cache_miss_usd", 0.0)), 8)
         if not cached:
             u["calls"] += 1
         if usage2.get("source") != "provider":
@@ -425,6 +500,11 @@ def run_pipeline(
     for s in meta["stages"]:
         total_cost += float((s.get("usage") or {}).get("cost_usd") or 0.0)
     meta["usage"]["cost_usd"] = round(total_cost, 8)
+    cache_tot = int(meta["usage"].get("cache_hit_tokens", 0)) + int(meta["usage"].get("cache_miss_tokens", 0))
+    if meta["usage"].get("cache_measured") and cache_tot > 0:
+        meta["usage"]["cache_hit_rate"] = round(
+            int(meta["usage"].get("cache_hit_tokens", 0)) / cache_tot, 6
+        )
     if preset == "kv":
         from .kv import ground_records, ground_records_partial, parse_records
         from .quality import assess_records
@@ -462,6 +542,7 @@ def run_chunked(
     resume: bool = False,
     price_in_per_1m: float = 0.0,
     price_out_per_1m: float = 0.0,
+    price_cache_hit_per_1m: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Run a text through the pipeline, splitting long inputs into chunks for kv."""
     chunks = split_text_chunks(input_text, chunk_chars) if chunk_chars > 0 else [input_text]
@@ -470,6 +551,7 @@ def run_chunked(
             input_text, out_dir, llm_cmd, preset=preset, timeout=timeout, cwd=cwd,
             source=source, quarantine=quarantine, resume=resume,
             price_in_per_1m=price_in_per_1m, price_out_per_1m=price_out_per_1m,
+            price_cache_hit_per_1m=price_cache_hit_per_1m,
         )
     if preset != "kv":
         raise PipelineError("chunking is currently supported only for preset kv")
@@ -481,13 +563,19 @@ def run_chunked(
     all_records: List[Dict[str, Any]] = []
     all_quar: List[Dict[str, Any]] = []
     chunks_meta = []
-    usage_tot = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0, "resumed": 0, "estimated": False}
+    usage_tot = {
+        "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+        "calls": 0, "resumed": 0, "estimated": False,
+        "cache_hit_tokens": 0, "cache_miss_tokens": 0, "cache_measured": False,
+        "cost_cache_hit_usd": 0.0, "cost_cache_miss_usd": 0.0,
+    }
     for i, chunk in enumerate(chunks, 1):
         cdir = d / "chunks" / f"chunk_{i:03d}"
         m = run_pipeline(
             chunk, cdir, llm_cmd, preset=preset, timeout=timeout, cwd=cwd,
             source=source, quarantine=quarantine, resume=resume,
             price_in_per_1m=price_in_per_1m, price_out_per_1m=price_out_per_1m,
+            price_cache_hit_per_1m=price_cache_hit_per_1m,
             source_text=input_text,
         )
         try:
@@ -506,6 +594,16 @@ def run_chunked(
         usage_tot["resumed"] += int(u.get("resumed", 0))
         if u.get("estimated"):
             usage_tot["estimated"] = True
+        if "cache_hit_tokens" in u or "cache_miss_tokens" in u:
+            usage_tot["cache_measured"] = True
+            usage_tot["cache_hit_tokens"] += int(u.get("cache_hit_tokens", 0))
+            usage_tot["cache_miss_tokens"] += int(u.get("cache_miss_tokens", 0))
+        usage_tot["cost_cache_hit_usd"] = round(
+            float(usage_tot.get("cost_cache_hit_usd", 0.0)) + float(u.get("cost_cache_hit_usd", 0.0)), 8
+        )
+        usage_tot["cost_cache_miss_usd"] = round(
+            float(usage_tot.get("cost_cache_miss_usd", 0.0)) + float(u.get("cost_cache_miss_usd", 0.0)), 8
+        )
         chunks_meta.append({
             "index": i, "chars": len(chunk), "dir": str(cdir),
             "records": m.get("records"), "quarantined": m.get("quarantined"),
@@ -519,6 +617,11 @@ def run_chunked(
         except Exception:
             pass
     usage_tot["cost_usd"] = round(total_cost, 8)
+    cache_tot = int(usage_tot.get("cache_hit_tokens", 0)) + int(usage_tot.get("cache_miss_tokens", 0))
+    if usage_tot.get("cache_measured") and cache_tot > 0:
+        usage_tot["cache_hit_rate"] = round(
+            int(usage_tot.get("cache_hit_tokens", 0)) / cache_tot, 6
+        )
     quality = assess_records(all_records)
     (d / "records.json").write_text(json.dumps(all_records, ensure_ascii=False, indent=1), encoding="utf-8")
     (d / "quarantine.json").write_text(json.dumps(all_quar, ensure_ascii=False, indent=1), encoding="utf-8")
