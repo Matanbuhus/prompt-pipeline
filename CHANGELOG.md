@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.4 — 2026-12-18
+
+- Cache-prefix guard: `render_prompt()` enforces that the static stage prefix
+  precedes `<untrusted_input>`.
+- `run.json` stages now record `prompt_prefix_sha256` and `prompt_prefix_chars`.
+- Tests: prefix-before-input for all stages, per-stage prefix hash, and prefix
+  stability across chunks; 23 tests.
+
 ## 0.4.3 — 2026-12-18
 
 - Cost guard: `--max-cost-usd`, `--max-miss-tokens`, `--max-total-tokens`,

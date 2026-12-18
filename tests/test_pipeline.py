@@ -206,6 +206,40 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(u2["cache_hit_tokens"], 90)
         self.assertEqual(u2["cache_miss_tokens"], 10)
 
+    def test_static_prefix_before_input(self):
+        from prompt_pipeline.pipeline import get_stages, render_prompt, static_prompt_prefix
+        for preset in ("generic", "kv"):
+            for stage in get_stages(preset):
+                prompt = render_prompt(stage, "SENTINEL_INPUT")
+                prefix = static_prompt_prefix(stage)
+                self.assertTrue(prompt.startswith(prefix))
+                self.assertTrue(prompt[len(prefix):].startswith("<untrusted_input>"))
+                self.assertNotIn("SENTINEL_INPUT", prefix)
+
+    def test_run_records_prompt_prefix_hash(self):
+        import hashlib
+        from prompt_pipeline.pipeline import get_stages, static_prompt_prefix
+        meta = run_pipeline("Исходный текст", self.root / "prefix_hash", self._cmd(),
+                            preset="generic")
+        stages = get_stages("generic")
+        for stage, info in zip(stages, meta["stages"]):
+            expected = hashlib.sha256(static_prompt_prefix(stage).encode("utf-8")).hexdigest()
+            self.assertEqual(info["prompt_prefix_sha256"], expected)
+            self.assertEqual(info["prompt_prefix_chars"], len(static_prompt_prefix(stage)))
+
+    def test_prefix_hashes_stable_across_chunks(self):
+        text = "баг: AttributeError в парсере. " * 200
+        meta = run_chunked(text, self.root / "prefix_chunks", self._cmd(),
+                           preset="kv", chunk_chars=700)
+        hashes = {}
+        for cm in meta["chunks"]:
+            rm = json.loads((Path(cm["dir"]) / "run.json").read_text(encoding="utf-8"))
+            for st in rm["stages"]:
+                hashes.setdefault(st["key"], set()).add(st["prompt_prefix_sha256"])
+        self.assertTrue(hashes)
+        for key, values in hashes.items():
+            self.assertEqual(len(values), 1, f"prefix changed across chunks for {key}")
+
     def test_budget_miss_tokens_falls_back_to_prompt(self):
         from prompt_pipeline.pipeline import evaluate_budget
         b = evaluate_budget(
