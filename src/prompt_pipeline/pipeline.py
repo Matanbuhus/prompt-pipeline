@@ -357,6 +357,64 @@ def _compute_cost(
     return round(cost_hit + cost_miss + cost_out, 8), stats
 
 
+def evaluate_budget(
+    usage: Dict[str, Any],
+    max_cost_usd: Optional[float] = None,
+    max_miss_tokens: Optional[int] = None,
+    max_total_tokens: Optional[int] = None,
+    mode: str = "stop",
+) -> Optional[Dict[str, Any]]:
+    """Return a budget snapshot, or None when no limits were supplied.
+
+    ``stop`` mode means the caller should stop scheduling more work; ``warn``
+    only records the breach. ``cache_miss_tokens`` falls back to prompt_tokens
+    when the provider did not expose cache counters.
+    """
+    if mode not in ("stop", "warn"):
+        raise ValueError("budget_mode must be 'stop' or 'warn'")
+    limits: Dict[str, Any] = {}
+    if max_cost_usd is not None:
+        if max_cost_usd < 0:
+            raise ValueError("max_cost_usd must be >= 0")
+        limits["max_cost_usd"] = float(max_cost_usd)
+    if max_miss_tokens is not None:
+        if max_miss_tokens < 0:
+            raise ValueError("max_miss_tokens must be >= 0")
+        limits["max_miss_tokens"] = int(max_miss_tokens)
+    if max_total_tokens is not None:
+        if max_total_tokens < 0:
+            raise ValueError("max_total_tokens must be >= 0")
+        limits["max_total_tokens"] = int(max_total_tokens)
+    if not limits:
+        return None
+    cost = float(usage.get("cost_usd") or 0.0)
+    if usage.get("cache_measured") is False:
+        miss = int(usage.get("prompt_tokens") or 0)
+    elif "cache_miss_tokens" in usage:
+        miss = int(usage.get("cache_miss_tokens") or 0)
+    else:
+        miss = int(usage.get("prompt_tokens") or 0)
+    total = int(usage.get("total_tokens") or 0)
+    reasons: List[str] = []
+    if max_cost_usd is not None and cost > float(max_cost_usd):
+        reasons.append("max_cost_usd")
+    if max_miss_tokens is not None and miss > int(max_miss_tokens):
+        reasons.append("max_miss_tokens")
+    if max_total_tokens is not None and total > int(max_total_tokens):
+        reasons.append("max_total_tokens")
+    return {
+        "mode": mode,
+        "limits": limits,
+        "usage": {
+            "cost_usd": round(cost, 8),
+            "cache_miss_tokens": miss,
+            "total_tokens": total,
+        },
+        "exceeded": bool(reasons),
+        "reasons": reasons,
+    }
+
+
 def _call_llm(command: str, prompt: str, timeout: int = 300, cwd: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
     env = os.environ.copy()
     env.setdefault("PYTHONIOENCODING", "utf-8")
@@ -412,6 +470,10 @@ def run_pipeline(
     price_in_per_1m: float = 0.0,
     price_out_per_1m: float = 0.0,
     price_cache_hit_per_1m: Optional[float] = None,
+    max_cost_usd: Optional[float] = None,
+    max_miss_tokens: Optional[int] = None,
+    max_total_tokens: Optional[int] = None,
+    budget_mode: str = "stop",
     source_text: Optional[str] = None,
 ) -> Dict[str, Any]:
     stages = get_stages(preset)
@@ -433,6 +495,7 @@ def run_pipeline(
             prev_by_key = {}
     meta: Dict[str, Any] = {
         "preset": preset,
+        "status": "ok",
         "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
         "input_chars": len(input_text),
         "input_sha256": input_hash,
@@ -445,6 +508,7 @@ def run_pipeline(
             "cost_cache_hit_usd": 0.0, "cost_cache_miss_usd": 0.0,
         },
     }
+    stopped_early = False
     for i, st in enumerate(stages, 1):
         stage_input = _stage_input(preset, st, input_text, previous)
         prompt = render_prompt(st, stage_input)
@@ -486,6 +550,7 @@ def run_pipeline(
             u["cache_miss_tokens"] += int(usage2.get("cache_miss_tokens", 0))
         u["cost_cache_hit_usd"] = round(float(u.get("cost_cache_hit_usd", 0.0)) + float(usage2.get("cost_cache_hit_usd", 0.0)), 8)
         u["cost_cache_miss_usd"] = round(float(u.get("cost_cache_miss_usd", 0.0)) + float(usage2.get("cost_cache_miss_usd", 0.0)), 8)
+        u["cost_usd"] = round(float(u.get("cost_usd") or 0.0) + float(cost), 8)
         if not cached:
             u["calls"] += 1
         if usage2.get("source") != "provider":
@@ -496,6 +561,19 @@ def run_pipeline(
              "cached": cached, "usage": usage2}
         )
         previous = output
+        budget = evaluate_budget(
+            meta["usage"], max_cost_usd, max_miss_tokens, max_total_tokens, budget_mode
+        )
+        if budget is not None:
+            meta["budget"] = budget
+            if budget["exceeded"]:
+                if budget_mode == "stop":
+                    meta["status"] = "budget_exceeded"
+                    if i < len(stages):
+                        stopped_early = True
+                        break
+                else:
+                    meta["status"] = "budget_warning"
     total_cost = 0.0
     for s in meta["stages"]:
         total_cost += float((s.get("usage") or {}).get("cost_usd") or 0.0)
@@ -505,7 +583,16 @@ def run_pipeline(
         meta["usage"]["cache_hit_rate"] = round(
             int(meta["usage"].get("cache_hit_tokens", 0)) / cache_tot, 6
         )
-    if preset == "kv":
+    final_budget = evaluate_budget(
+        meta["usage"], max_cost_usd, max_miss_tokens, max_total_tokens, budget_mode
+    )
+    if final_budget is not None:
+        meta["budget"] = final_budget
+        if final_budget["exceeded"]:
+            meta["status"] = "budget_exceeded" if budget_mode == "stop" else "budget_warning"
+    if stopped_early:
+        meta["stopped_early"] = True
+    if preset == "kv" and not stopped_early:
         from .kv import ground_records, ground_records_partial, parse_records
         from .quality import assess_records
 
@@ -543,6 +630,10 @@ def run_chunked(
     price_in_per_1m: float = 0.0,
     price_out_per_1m: float = 0.0,
     price_cache_hit_per_1m: Optional[float] = None,
+    max_cost_usd: Optional[float] = None,
+    max_miss_tokens: Optional[int] = None,
+    max_total_tokens: Optional[int] = None,
+    budget_mode: str = "stop",
 ) -> Dict[str, Any]:
     """Run a text through the pipeline, splitting long inputs into chunks for kv."""
     chunks = split_text_chunks(input_text, chunk_chars) if chunk_chars > 0 else [input_text]
@@ -552,6 +643,8 @@ def run_chunked(
             source=source, quarantine=quarantine, resume=resume,
             price_in_per_1m=price_in_per_1m, price_out_per_1m=price_out_per_1m,
             price_cache_hit_per_1m=price_cache_hit_per_1m,
+            max_cost_usd=max_cost_usd, max_miss_tokens=max_miss_tokens,
+            max_total_tokens=max_total_tokens, budget_mode=budget_mode,
         )
     if preset != "kv":
         raise PipelineError("chunking is currently supported only for preset kv")
@@ -567,8 +660,10 @@ def run_chunked(
         "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
         "calls": 0, "resumed": 0, "estimated": False,
         "cache_hit_tokens": 0, "cache_miss_tokens": 0, "cache_measured": False,
-        "cost_cache_hit_usd": 0.0, "cost_cache_miss_usd": 0.0,
+        "cost_cache_hit_usd": 0.0, "cost_cache_miss_usd": 0.0, "cost_usd": 0.0,
     }
+    stopped_early = False
+    budget = None
     for i, chunk in enumerate(chunks, 1):
         cdir = d / "chunks" / f"chunk_{i:03d}"
         m = run_pipeline(
@@ -594,44 +689,60 @@ def run_chunked(
         usage_tot["resumed"] += int(u.get("resumed", 0))
         if u.get("estimated"):
             usage_tot["estimated"] = True
-        if "cache_hit_tokens" in u or "cache_miss_tokens" in u:
+        if u.get("cache_measured") is True:
             usage_tot["cache_measured"] = True
-            usage_tot["cache_hit_tokens"] += int(u.get("cache_hit_tokens", 0))
-            usage_tot["cache_miss_tokens"] += int(u.get("cache_miss_tokens", 0))
+        usage_tot["cache_hit_tokens"] += int(u.get("cache_hit_tokens", 0))
+        usage_tot["cache_miss_tokens"] += int(u.get("cache_miss_tokens", 0))
         usage_tot["cost_cache_hit_usd"] = round(
             float(usage_tot.get("cost_cache_hit_usd", 0.0)) + float(u.get("cost_cache_hit_usd", 0.0)), 8
         )
         usage_tot["cost_cache_miss_usd"] = round(
             float(usage_tot.get("cost_cache_miss_usd", 0.0)) + float(u.get("cost_cache_miss_usd", 0.0)), 8
         )
+        usage_tot["cost_usd"] = round(float(usage_tot.get("cost_usd") or 0.0) + float(u.get("cost_usd") or 0.0), 8)
         chunks_meta.append({
             "index": i, "chars": len(chunk), "dir": str(cdir),
             "records": m.get("records"), "quarantined": m.get("quarantined"),
         })
-    total_cost = 0.0
-    # sum costs from chunk run.json files (already computed with prices)
-    for cm in chunks_meta:
-        try:
-            rm = json.loads((Path(cm["dir"]) / "run.json").read_text(encoding="utf-8"))
-            total_cost += float((rm.get("usage") or {}).get("cost_usd") or 0.0)
-        except Exception:
-            pass
-    usage_tot["cost_usd"] = round(total_cost, 8)
+        budget = evaluate_budget(
+            usage_tot, max_cost_usd, max_miss_tokens, max_total_tokens, budget_mode
+        )
+        if budget is not None and budget["exceeded"] and budget_mode == "stop":
+            if i < len(chunks):
+                stopped_early = True
+                break
+    total_cost = round(float(usage_tot.get("cost_usd") or 0.0), 8)
+    usage_tot["cost_usd"] = total_cost
     cache_tot = int(usage_tot.get("cache_hit_tokens", 0)) + int(usage_tot.get("cache_miss_tokens", 0))
     if usage_tot.get("cache_measured") and cache_tot > 0:
         usage_tot["cache_hit_rate"] = round(
             int(usage_tot.get("cache_hit_tokens", 0)) / cache_tot, 6
         )
+    final_budget = evaluate_budget(
+        usage_tot, max_cost_usd, max_miss_tokens, max_total_tokens, budget_mode
+    )
+    if final_budget is not None:
+        budget = final_budget
     quality = assess_records(all_records)
     (d / "records.json").write_text(json.dumps(all_records, ensure_ascii=False, indent=1), encoding="utf-8")
     (d / "quarantine.json").write_text(json.dumps(all_quar, ensure_ascii=False, indent=1), encoding="utf-8")
     (d / "quality.json").write_text(json.dumps(quality, ensure_ascii=False, indent=1), encoding="utf-8")
     meta = {
-        "preset": preset, "chunked": True, "chunk_chars": chunk_chars, "chunks": chunks_meta,
+        "preset": preset, "chunked": True, "chunk_chars": chunk_chars,
+        "chunks_total": len(chunks), "chunks": chunks_meta,
         "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
         "input_chars": len(input_text), "records": len(all_records), "quarantined": len(all_quar),
         "quality": quality["summary"], "usage": usage_tot, "resume": bool(resume),
+        "status": "ok",
     }
+    if stopped_early:
+        meta["stopped_early"] = True
+    if budget is not None:
+        meta["budget"] = budget
+        if budget["exceeded"]:
+            meta["status"] = "budget_exceeded" if budget_mode == "stop" else "budget_warning"
+    elif max_cost_usd is not None or max_miss_tokens is not None or max_total_tokens is not None:
+        meta["budget"] = budget
     (d / "run.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     return meta
 

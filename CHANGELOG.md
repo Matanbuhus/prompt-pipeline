@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.3 — 2026-12-18
+
+- Cost guard: `--max-cost-usd`, `--max-miss-tokens`, `--max-total-tokens`,
+  `--budget-mode stop|warn` for `run`/`batch`.
+- `run.json` gets `status` (`ok` / `budget_warning` / `budget_exceeded`),
+  `budget` and `stopped_early`; already completed stages/chunks are kept.
+- Batch stops scheduling new inputs on a hard budget, records
+  `files`/`total_files`/`stopped_early` in `batch_summary.json`; CLI exit code 2.
+- Miss-token budget falls back to prompt tokens when provider cache data is absent.
+- Tests: 20 tests.
+
 ## 0.4.2 — 2026-12-18
 
 - Cache-aware cost accounting: normalize `prompt_cache_hit_tokens` /

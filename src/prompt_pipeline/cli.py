@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .duplicates import dedupe_records, duplicate_report
 from .kv import import_records, parse_records
-from .pipeline import PipelineError, prepare_run, run_chunked, run_pipeline, status
+from .pipeline import PipelineError, evaluate_budget, prepare_run, run_chunked, run_pipeline, status
 from .quality import assess_records
 from .pine_api_check import check_records as pine_check_records
 from .claims_check import check_text as check_financial_claims
@@ -50,6 +50,11 @@ def main(argv=None) -> int:
     r.add_argument("--price-out-per-1m", type=float, default=0.0, help="USD per 1M completion tokens")
     r.add_argument("--price-cache-hit-per-1m", type=float, default=None,
                    help="USD per 1M cached prompt tokens (default: same as --price-in-per-1m)")
+    r.add_argument("--max-cost-usd", type=float, default=None, help="hard/soft budget: max USD cost")
+    r.add_argument("--max-miss-tokens", type=int, default=None, help="budget: max cache-miss input tokens")
+    r.add_argument("--max-total-tokens", type=int, default=None, help="budget: max total tokens")
+    r.add_argument("--budget-mode", choices=["stop", "warn"], default="stop",
+                   help="stop after the stage/chunk that exceeds the budget, or only warn")
     r.add_argument("--dedupe", action="store_true", help="collapse exact/near duplicates before journal import")
 
     s = sub.add_parser("status", help="show stage files in a run directory")
@@ -112,6 +117,10 @@ def main(argv=None) -> int:
     b.add_argument("--price-in-per-1m", type=float, default=0.0)
     b.add_argument("--price-out-per-1m", type=float, default=0.0)
     b.add_argument("--price-cache-hit-per-1m", type=float, default=None)
+    b.add_argument("--max-cost-usd", type=float, default=None)
+    b.add_argument("--max-miss-tokens", type=int, default=None)
+    b.add_argument("--max-total-tokens", type=int, default=None)
+    b.add_argument("--budget-mode", choices=["stop", "warn"], default="stop")
 
     a = ap.parse_args(argv)
     try:
@@ -126,19 +135,24 @@ def main(argv=None) -> int:
                 resume=a.resume, price_in_per_1m=a.price_in_per_1m,
                 price_out_per_1m=a.price_out_per_1m,
                 price_cache_hit_per_1m=a.price_cache_hit_per_1m,
+                max_cost_usd=a.max_cost_usd, max_miss_tokens=a.max_miss_tokens,
+                max_total_tokens=a.max_total_tokens, budget_mode=a.budget_mode,
             )
             if a.preset == "kv" and a.chunk_chars > 0:
                 meta = run_chunked(text, a.out, a.llm_cmd, chunk_chars=a.chunk_chars, **kwargs)
             else:
                 meta = run_pipeline(text, a.out, a.llm_cmd, **kwargs)
-            if a.preset == "kv":
-                records = json.loads(Path(a.out, "records.json").read_text(encoding="utf-8"))
+            records_path = Path(a.out, "records.json")
+            if a.preset == "kv" and records_path.exists():
+                records = json.loads(records_path.read_text(encoding="utf-8"))
                 meta["records"] = len(records)
                 if a.journal_root:
                     added = import_records(records, a.journal_root, active=a.active,
                                            dedupe=a.dedupe, threshold=0.85)
                     meta["imported"] = len(added)
             _out(meta)
+            if meta.get("status") == "budget_exceeded":
+                return 2
         elif a.cmd == "status":
             _out(status(a.out))
         elif a.cmd == "import-kv":
@@ -250,17 +264,54 @@ def main(argv=None) -> int:
                     return {"index": i, "input": str(p), "run_dir": str(rd), "ok": False, "error": str(e)}
 
             items = list(enumerate(files, 1))
-            if a.workers > 1:
+            budget_active = any(x is not None for x in (
+                a.max_cost_usd, a.max_miss_tokens, a.max_total_tokens
+            ))
+            budget_tot = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+                          "cache_hit_tokens": 0, "cache_miss_tokens": 0,
+                          "cache_measured": False, "cost_usd": 0.0}
+            batch_budget = None
+            budget_stopped = False
+            results = []
+            if a.workers > 1 and not budget_active:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=a.workers) as ex:
                     results = list(ex.map(_one, items))
             else:
-                results = [_one(it) for it in items]
+                # Budgets (and workers=1) run sequentially so a hard limit can
+                # actually stop before the next input; in-flight parallel work
+                # would otherwise overshoot the limit.
+                for it in items:
+                    r = _one(it)
+                    results.append(r)
+                    if budget_active:
+                        u = r.get("usage") or {}
+                        for k in ("prompt_tokens", "completion_tokens", "total_tokens",
+                                  "cache_hit_tokens", "cache_miss_tokens"):
+                            budget_tot[k] += int(u.get(k, 0) or 0)
+                        if u.get("cache_measured") is True:
+                            budget_tot["cache_measured"] = True
+                        budget_tot["cost_usd"] = round(
+                            float(budget_tot["cost_usd"]) + float(u.get("cost_usd") or 0.0), 8
+                        )
+                        batch_budget = evaluate_budget(
+                            budget_tot, a.max_cost_usd, a.max_miss_tokens,
+                            a.max_total_tokens, a.budget_mode,
+                        )
+                        if batch_budget and batch_budget["exceeded"] and a.budget_mode == "stop":
+                            budget_stopped = True
+                            break
             usage_tot = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cost_usd": 0.0, "calls": 0, "resumed": 0}
             for r in results:
                 u = r.get("usage") or {}
                 for k in ("prompt_tokens", "completion_tokens", "total_tokens", "calls", "resumed"):
                     usage_tot[k] += int(u.get(k, 0) or 0)
                 usage_tot["cost_usd"] += float(u.get("cost_usd", 0.0) or 0.0)
+            if budget_active:
+                batch_budget = evaluate_budget(
+                    {**budget_tot, "cost_usd": usage_tot["cost_usd"],
+                     "total_tokens": usage_tot["total_tokens"]},
+                    a.max_cost_usd, a.max_miss_tokens, a.max_total_tokens, a.budget_mode,
+                )
             imported = None
             if a.journal_root:
                 all_recs = []
@@ -278,7 +329,9 @@ def main(argv=None) -> int:
                                            dedupe=a.dedupe, threshold=0.85)
                     imported = len(added)
             summary = {
+                "status": "ok",
                 "files": len(results),
+                "total_files": len(items),
                 "ok": sum(1 for r in results if r.get("ok")),
                 "failed": sum(1 for r in results if not r.get("ok")),
                 "records": sum(int(r.get("records") or 0) for r in results if r.get("ok")),
@@ -287,8 +340,16 @@ def main(argv=None) -> int:
                 "journal_imported": imported,
                 "results": results,
             }
+            if budget_active:
+                summary["budget"] = batch_budget
+                if batch_budget and batch_budget.get("exceeded"):
+                    summary["status"] = "budget_exceeded" if a.budget_mode == "stop" else "budget_warning"
+            if budget_stopped:
+                summary["stopped_early"] = True
             (out_root / "batch_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
             _out(summary)
+            if summary.get("status") == "budget_exceeded":
+                return 2
     except (PipelineError, OSError, ValueError) as e:
         print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
         return 1

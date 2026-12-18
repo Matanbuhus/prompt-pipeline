@@ -45,6 +45,30 @@ CLI принимает `@@USAGE` с полями:
 Если провайдер не отдаёт кеш-поля, старые расчёты (`price_in_per_1m` для всего
 ввода) остаются совместимыми.
 
+## Cost guard (бюджеты)
+
+CLI `run` и `batch` поддерживают:
+
+```powershell
+python -m prompt_pipeline run --input file.txt --out run --llm-cmd "..." `
+  --price-in-per-1m 0.255 --price-cache-hit-per-1m 0.0051 --price-out-per-1m 1.02 `
+  --max-cost-usd 0.50 --max-miss-tokens 2000 --max-total-tokens 100000 `
+  --budget-mode stop
+```
+
+- `--max-cost-usd` — лимит стоимости; `--max-miss-tokens` — лимит промахов;
+  `--max-total-tokens` — лимит всех токенов.
+- `--budget-mode stop` — остановиться после этапа/чанка/файла, который превысил
+  лимит; уже выполненные этапы/чанки сохраняются (`status=budget_exceeded`,
+  `stopped_early=true`, `budget` в `run.json`). Код выхода CLI — 2.
+- `--budget-mode warn` — зафиксировать превышение, но продолжить
+  (`status=budget_warning`).
+- Если провайдер не отдаёт кеш-поля, `max_miss_tokens` считает все
+  prompt-токены промахами.
+- В `batch` при активном бюджете выполнение идёт последовательно; после
+  превышения лимита новые файлы не запускаются, `batch_summary.json` содержит
+  `status`, `budget`, `stopped_early`, `files`/`total_files`.
+
 ## Чек-лист перед большим батчем
 
 1. Прогнать 1–2 запроса и проверить hit rate и долю стоимости miss-токенов.

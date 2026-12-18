@@ -206,6 +206,59 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(u2["cache_hit_tokens"], 90)
         self.assertEqual(u2["cache_miss_tokens"], 10)
 
+    def test_budget_miss_tokens_falls_back_to_prompt(self):
+        from prompt_pipeline.pipeline import evaluate_budget
+        b = evaluate_budget(
+            {"prompt_tokens": 100, "total_tokens": 120, "cost_usd": 0.0,
+             "cache_hit_tokens": 0, "cache_miss_tokens": 0, "cache_measured": False},
+            max_miss_tokens=50, mode="stop",
+        )
+        self.assertTrue(b["exceeded"])
+        self.assertEqual(b["usage"]["cache_miss_tokens"], 100)
+        self.assertIn("max_miss_tokens", b["reasons"])
+
+    def test_budget_stop_and_warn(self):
+        stop = run_pipeline("Исходный текст", self.root / "budget_stop", self._cmd(),
+                            preset="generic", max_total_tokens=1, budget_mode="stop")
+        self.assertEqual(stop["status"], "budget_exceeded")
+        self.assertTrue(stop.get("stopped_early"))
+        self.assertEqual(len(stop["stages"]), 1)
+        self.assertTrue(stop["budget"]["exceeded"])
+        self.assertIn("max_total_tokens", stop["budget"]["reasons"])
+        warn = run_pipeline("Исходный текст", self.root / "budget_warn", self._cmd(),
+                            preset="generic", max_total_tokens=1, budget_mode="warn")
+        self.assertEqual(warn["status"], "budget_warning")
+        self.assertEqual(len(warn["stages"]), 4)
+        self.assertTrue(warn["budget"]["exceeded"])
+
+    def test_chunked_budget_stops_without_losing_chunks(self):
+        text = ("баг: AttributeError в парсере. " * 200)
+        meta = run_chunked(text, self.root / "budget_chunks", self._cmd(),
+                           preset="kv", chunk_chars=700,
+                           max_total_tokens=1, budget_mode="stop")
+        self.assertEqual(meta["status"], "budget_exceeded")
+        self.assertTrue(meta.get("stopped_early"))
+        self.assertEqual(len(meta["chunks"]), 1)
+        self.assertGreater(meta["chunks_total"], 1)
+        self.assertTrue((self.root / "budget_chunks" / "records.json").exists())
+
+    def test_batch_budget_stops_after_first_input(self):
+        from prompt_pipeline.cli import main
+        inputs = self.root / "batch_budget_inputs"
+        inputs.mkdir()
+        (inputs / "a.txt").write_text("баг: AttributeError", encoding="utf-8")
+        (inputs / "b.txt").write_text("баг: AttributeError", encoding="utf-8")
+        out = self.root / "batch_budget_out"
+        rc = main(["batch", "--inputs-dir", str(inputs), "--out", str(out),
+                   "--llm-cmd", self._cmd(), "--preset", "kv",
+                   "--max-total-tokens", "1", "--budget-mode", "stop"])
+        self.assertEqual(rc, 2)
+        summary = json.loads((out / "batch_summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["status"], "budget_exceeded")
+        self.assertTrue(summary.get("stopped_early"))
+        self.assertEqual(summary["files"], 1)
+        self.assertEqual(summary["total_files"], 2)
+
     def test_financial_claims_check(self):
         bad = check_financial_claims("Гарантируем доходность 30% годовых без риска. Рекомендую купить сейчас.")
         ids = {v["id"] for v in bad["violations"]}
